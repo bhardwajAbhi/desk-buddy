@@ -163,6 +163,7 @@ void setConfigDefaults() {
     dashboardConfig.breakEndMinutes = 17 * 60;
     dashboardConfig.breakWeekdaysOnly = true;
     dashboardConfig.breakWalk = true;
+    dashboardConfig.breakFlash = true;
     dashboardConfig.enabledPages[DASHBOARD_PAGE_CLOCK] = true;  // memset above cleared the rest
     dashboardConfig.enabledPages[DASHBOARD_PAGE_FACE] = true;
 }
@@ -289,6 +290,7 @@ bool focusEquals(const FocusData &left, const FocusData &right) {
     return strcmp(left.label, right.label) == 0 &&
            left.running == right.running &&
            left.breakMode == right.breakMode &&
+           left.autoRestart == right.autoRestart &&
            left.durationMinutes == right.durationMinutes &&
            left.remainingSeconds == right.remainingSeconds &&
            left.updatedAtEpoch == right.updatedAtEpoch;
@@ -351,7 +353,8 @@ bool configEquals(const DashboardConfig &left, const DashboardConfig &right) {
         left.breakStartMinutes != right.breakStartMinutes ||
         left.breakEndMinutes != right.breakEndMinutes ||
         left.breakWeekdaysOnly != right.breakWeekdaysOnly ||
-        left.breakWalk != right.breakWalk) {
+        left.breakWalk != right.breakWalk ||
+        left.breakFlash != right.breakFlash) {
         return false;
     }
 
@@ -445,6 +448,7 @@ void fillConfigJson(JsonObject root) {
     breakReminder["endMinutes"] = dashboardConfig.breakEndMinutes;
     breakReminder["weekdaysOnly"] = dashboardConfig.breakWeekdaysOnly;
     breakReminder["walk"] = dashboardConfig.breakWalk;
+    breakReminder["flash"] = dashboardConfig.breakFlash;
 
     JsonObject pages = root["pages"].to<JsonObject>();
     pages["clock"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_CLOCK];
@@ -489,6 +493,7 @@ void fillDataJson(JsonObject root) {
     focus["label"] = dashboardData.focus.label;
     focus["running"] = dashboardData.focus.running;
     focus["breakMode"] = dashboardData.focus.breakMode;
+    focus["autoRestart"] = dashboardData.focus.autoRestart;
     focus["durationMinutes"] = dashboardData.focus.durationMinutes;
     focus["remainingSeconds"] = dashboardData.focus.remainingSeconds;
     focus["updatedAtEpoch"] = dashboardData.focus.updatedAtEpoch;
@@ -717,6 +722,9 @@ void applyConfigObject(JsonObjectConst root) {
         if (!breakReminder["walk"].isNull()) {
             dashboardConfig.breakWalk = breakReminder["walk"].as<bool>();
         }
+        if (!breakReminder["flash"].isNull()) {
+            dashboardConfig.breakFlash = breakReminder["flash"].as<bool>();
+        }
     }
 
     JsonObjectConst nightMode = root["nightMode"].as<JsonObjectConst>();
@@ -854,11 +862,23 @@ void applyFocusObject(JsonObjectConst focus) {
     bool remainingProvided = !focus["remainingSeconds"].isNull();
     bool updatedAtProvided = !focus["updatedAtEpoch"].isNull();
 
+    // A web page left open still holds the round it was loaded with. Do not let it replace
+    // the round that has started by itself since then.
+    if (wasRunning && remainingProvided && updatedAtProvided && focus["running"].as<bool>() &&
+        dashboardFocusRemainingSeconds() > 0 &&
+        focus["updatedAtEpoch"].as<uint32_t>() + focus["remainingSeconds"].as<uint32_t>() <= dashboardCurrentEpoch()) {
+        remainingProvided = false;
+        updatedAtProvided = false;
+    }
+
     if (!focus["label"].isNull()) {
         copyString(dashboardData.focus.label, sizeof(dashboardData.focus.label), focus["label"]);
     }
     if (!focus["breakMode"].isNull()) {
         dashboardData.focus.breakMode = focus["breakMode"].as<bool>();
+    }
+    if (!focus["autoRestart"].isNull()) {
+        dashboardData.focus.autoRestart = focus["autoRestart"].as<bool>();
     }
     if (!focus["durationMinutes"].isNull()) {
         dashboardData.focus.durationMinutes = focus["durationMinutes"].as<uint16_t>();
@@ -1154,6 +1174,43 @@ void dashboardBuildFullJson(String &json) {
     serializeJson(doc, json);
 }
 
+namespace {
+
+constexpr int32_t kFocusDoneSeconds = 60;  // how long a finished timer says so
+
+// Seconds since the focus timer ran out, -1 while it still runs or is off.
+int32_t focusSecondsSinceEnd() {
+    uint32_t now = dashboardCurrentEpoch();
+    if (now == 0 || !dashboardData.focus.running || dashboardData.focus.updatedAtEpoch == 0) {
+        return -1;
+    }
+    uint32_t end = dashboardData.focus.updatedAtEpoch + dashboardData.focus.remainingSeconds;
+    return now >= end ? static_cast<int32_t>(now - end) : -1;
+}
+
+// Puts a finished timer back to its full time, running again if the user wants that.
+bool resetFinishedFocusTimer(uint32_t now) {
+    if (focusSecondsSinceEnd() < kFocusDoneSeconds) {
+        return false;
+    }
+    const bool restart = dashboardData.focus.autoRestart;
+    if (restart && dashboardNightModeActive()) {
+        return false;  // rest at night and carry on in the morning
+    }
+    dashboardData.focus.remainingSeconds = dashboardData.focus.durationMinutes * 60UL;
+    dashboardData.focus.running = restart;
+    dashboardData.focus.updatedAtEpoch = restart ? now : 0;
+    return true;
+}
+
+}  // namespace
+
+bool dashboardFocusDone() {
+    int32_t sinceEnd = focusSecondsSinceEnd();
+    return dashboardConfig.enabledPages[DASHBOARD_PAGE_FOCUS] &&
+           sinceEnd >= 0 && sinceEnd < kFocusDoneSeconds;
+}
+
 bool dashboardSyncRuntimeState() {
     uint32_t now = dashboardCurrentEpoch();
     if (now == 0) {
@@ -1161,6 +1218,10 @@ bool dashboardSyncRuntimeState() {
     }
 
     bool changed = false;
+
+    if (resetFinishedFocusTimer(now)) {
+        changed = true;
+    }
 
     if (dashboardData.focus.running &&
         dashboardData.focus.remainingSeconds > 0 &&
@@ -1177,7 +1238,9 @@ bool dashboardSyncRuntimeState() {
 
     if (changed) {
         normalizeData();
-        dashboardSaveData();
+        if (!dashboardDataDraftActive) {
+            dashboardSaveData();  // never save half-finished edits from the web page
+        }
     }
 
     return changed;
@@ -1311,6 +1374,11 @@ int32_t dashboardBreakSecondsLeft() {
     if (now != 0 && now < manualBreakEndEpoch) {
         return static_cast<int32_t>(manualBreakEndEpoch - now);
     }
+    // A focus session started by hand is not to be interrupted.
+    if (dashboardData.focus.running && !dashboardData.focus.autoRestart &&
+        dashboardConfig.enabledPages[DASHBOARD_PAGE_FOCUS] && dashboardFocusRemainingSeconds() > 0) {
+        return 0;
+    }
     return breakScheduleNow().breakLeft;
 }
 
@@ -1336,6 +1404,78 @@ void dashboardStartBreak(uint32_t seconds, bool walk) {
         manualBreakEndEpoch = now + seconds;
         manualBreakWalk = walk;
     }
+}
+
+namespace {
+
+constexpr size_t kBreakLineLength = 40;
+constexpr uint8_t kBreakLineCount = 10;
+
+const char* breakLinesPath(bool walk) {
+    return walk ? "/lines-walk.txt" : "/lines-water.txt";
+}
+
+}  // namespace
+
+String dashboardBreakLines(bool walk) {
+    String text;
+    File file = LittleFS.open(breakLinesPath(walk), "r");
+    if (file) {
+        text = file.readString();
+        file.close();
+    }
+    return text;
+}
+
+bool dashboardSaveBreakLines(bool walk, const String &text) {
+    // Keep only what the screen can draw: plain letters, no empty rows, nothing too long.
+    String clean;
+    String line;
+    uint8_t count = 0;
+    for (size_t index = 0; index <= text.length() && count < kBreakLineCount; ++index) {
+        char letter = index < text.length() ? text[index] : '\n';
+        if (letter == '\n') {
+            line.trim();
+            if (line.length() > 0) {
+                clean += line;
+                clean += '\n';
+                ++count;
+            }
+            line = "";
+        } else if (letter >= ' ' && letter <= '~' && line.length() < kBreakLineLength) {
+            line += letter;
+        }
+    }
+
+    const char *path = breakLinesPath(walk);
+    if (clean.length() == 0) {
+        return !LittleFS.exists(path) || LittleFS.remove(path);
+    }
+    File file = LittleFS.open(path, "w");
+    if (!file) {
+        return false;
+    }
+    size_t written = file.print(clean);
+    file.close();
+    return written == clean.length();
+}
+
+String dashboardBreakLine(bool walk, uint32_t number) {
+    String text = dashboardBreakLines(walk);
+    uint32_t count = 0;
+    for (size_t index = 0; index < text.length(); ++index) {
+        if (text[index] == '\n') {
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return "";
+    }
+    int start = 0;
+    for (uint32_t skip = number % count; skip > 0; --skip) {
+        start = text.indexOf('\n', start) + 1;
+    }
+    return text.substring(start, text.indexOf('\n', start));
 }
 
 // Ends the break that is on now. The next one still comes at its usual time.

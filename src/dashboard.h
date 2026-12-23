@@ -78,6 +78,7 @@ struct FocusData {
     char label[24];
     bool running;
     bool breakMode;
+    bool autoRestart;  // begin the next round by itself
     uint16_t durationMinutes;
     uint32_t remainingSeconds;
     uint32_t updatedAtEpoch;
@@ -144,6 +145,7 @@ struct DashboardConfig {
     uint16_t breakEndMinutes;
     bool breakWeekdaysOnly;
     bool breakWalk;               // every second break is for walking instead of water
+    bool breakFlash;              // flash the screen when a break or a timer calls
     bool enabledPages[DASHBOARD_PAGE_COUNT];
 };
 
@@ -194,6 +196,13 @@ uint32_t dashboardBreakNumber();
 bool dashboardBreakIsWalk();
 void dashboardStartBreak(uint32_t seconds, bool walk);
 void dashboardStopBreak();
+// The user's own reminder lines, one per row. They stay in flash and are read one at a
+// time, so they cost no memory. An empty text brings the built-in lines back.
+String dashboardBreakLines(bool walk);
+bool dashboardSaveBreakLines(bool walk, const String &text);
+String dashboardBreakLine(bool walk, uint32_t number);  // "" when there are none
+// True for a short while after a focus timer has run out.
+bool dashboardFocusDone();
 bool dashboardNightModeActive();
 int dashboardEffectiveBrightness(int dayBrightness);
 

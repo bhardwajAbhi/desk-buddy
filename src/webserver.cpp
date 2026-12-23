@@ -1195,6 +1195,28 @@ void handleBreak() {
     sendTextResponse(200, "OK");
 }
 
+// Everything the Reminders card shows apart from its settings.
+void handleBreakJson() {
+    JsonDocument doc;
+    doc["left"] = dashboardBreakSecondsLeft();
+    doc["next"] = dashboardNextBreakSeconds();
+    doc["walk"] = dashboardBreakIsWalk();
+    doc["waterLines"] = dashboardBreakLines(false);
+    doc["walkLines"] = dashboardBreakLines(true);
+    String json;
+    serializeJson(doc, json);
+    sendJsonResponse(200, json);
+}
+
+// POST /break/lines?kind=water|walk with one line per row; an empty body restores the built-in lines.
+void handleBreakLinesSave() {
+    if (!dashboardSaveBreakLines(server.arg("kind") == "walk", server.arg("plain"))) {
+        sendTextResponse(500, "Lines not saved");
+        return;
+    }
+    sendTextResponse(200, "OK");
+}
+
 void handleReconfigureWiFi() {
     if (webserverHasPendingNetworkAction()) {
         sendTextResponse(409, "Another network task is already running");
@@ -1334,6 +1356,8 @@ void webserverInit() {
     registerProtectedRoute("/connect", HTTP_POST, handleWiFiConnect);
     registerProtectedRoute("/page", HTTP_POST, handlePage);
     registerProtectedRoute("/break", HTTP_POST, handleBreak);
+    registerProtectedRoute("/break.json", HTTP_GET, handleBreakJson);
+    registerProtectedRoute("/break/lines", HTTP_POST, handleBreakLinesSave);
     registerProtectedRoute("/image/show", HTTP_POST, handleImageShow);
     registerProtectedRoute("/dashboard/config", HTTP_POST, handleDashboardConfigSave);
     registerProtectedRoute("/dashboard/data", HTTP_POST, handleDashboardDataSave);

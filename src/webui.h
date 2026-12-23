@@ -1264,32 +1264,6 @@ input[type="submit"]:disabled,
                 <section class="display-section">
                     <div class="display-section-header">
                         <div>
-                            <h3 class="display-section-title">Water and walk reminder</h3>
-                            <p class="display-section-copy">Fills the screen when it is time to drink water or walk, then starts again by itself.</p>
-                        </div>
-                    </div>
-
-                    <div class="toggle-grid">
-                        <label class="toggle"><span>Remind me</span><input data-live type="checkbox" id="breakEnabled"></label>
-                        <label class="toggle"><span>Monday to Friday only</span><input data-live type="checkbox" id="breakWeekdays"></label>
-                        <label class="toggle"><span>Walk every second break</span><input data-live type="checkbox" id="breakWalk"></label>
-                    </div>
-                    <div class="grid two">
-                        <div class="field"><label for="breakEvery">Every (minutes)</label><input data-live type="number" id="breakEvery" min="5" max="240"></div>
-                        <div class="field"><label for="breakLength">Break length (minutes)</label><input data-live type="number" id="breakLength" min="1" max="30"></div>
-                        <div class="field"><label for="breakStart">From</label><input data-live type="time" id="breakStart" step="60"></div>
-                        <div class="field"><label for="breakEnd">Until</label><input data-live type="time" id="breakEnd" step="60"></div>
-                    </div>
-                    <div class="button-row" style="margin-top: 14px;">
-                        <button type="button" class="ghost" onclick="controlBreak('kind=water')">Water break now</button>
-                        <button type="button" class="ghost" onclick="controlBreak('kind=walk')">Walk break now</button>
-                        <button type="button" class="ghost" onclick="controlBreak('action=stop')">End this break</button>
-                    </div>
-                </section>
-
-                <section class="display-section">
-                    <div class="display-section-header">
-                        <div>
                             <h3 class="display-section-title">Night Mode</h3>
                             <p class="display-section-copy">Optional schedule for lower brightness or a different palette.</p>
                         </div>
@@ -1765,6 +1739,44 @@ input[type="submit"]:disabled,
             <button type="button" class="ghost danger" onclick="resetDashboardDefaults()">Reset widgets</button>
         </div>
         <div class="content-grid">
+            <section class="panel" id="remindersCard">
+                <div class="panel-header">
+                    <h2 class="panel-title">Reminders</h2>
+                    <span class="meta-chip" id="breakNext">--</span>
+                </div>
+                <small>Fills the screen when it is time to drink water or walk, then starts again by itself.</small>
+
+                <div class="toggle-grid" style="margin-top: 12px;">
+                    <label class="toggle"><span>Remind me</span><input data-live type="checkbox" id="breakEnabled"></label>
+                    <label class="toggle"><span>Monday to Friday only</span><input data-live type="checkbox" id="breakWeekdays"></label>
+                    <label class="toggle"><span>Walk every second break</span><input data-live type="checkbox" id="breakWalk"></label>
+                    <label class="toggle"><span>Flash the screen</span><input data-live type="checkbox" id="breakFlash"></label>
+                </div>
+                <div class="grid two" style="margin-top: 12px;">
+                    <div class="field"><label for="breakEvery">Every (minutes)</label><input data-live type="number" id="breakEvery" min="5" max="240"></div>
+                    <div class="field"><label for="breakLength">Break length (minutes)</label><input data-live type="number" id="breakLength" min="1" max="30"></div>
+                    <div class="field"><label for="breakStart">From</label><input data-live type="time" id="breakStart" step="60"></div>
+                    <div class="field"><label for="breakEnd">Until</label><input data-live type="time" id="breakEnd" step="60"></div>
+                </div>
+                <div class="button-row" style="margin-top: 14px;">
+                    <button type="button" class="ghost" onclick="controlBreak('kind=water')">Water break now</button>
+                    <button type="button" class="ghost" onclick="controlBreak('kind=walk')">Walk break now</button>
+                    <button type="button" class="ghost" onclick="controlBreak('action=stop')">End this break</button>
+                </div>
+
+                <details style="margin-top: 14px;">
+                    <summary>My own lines</summary>
+                    <div class="details-body">
+                        <div class="field"><label for="waterLines">Water</label><textarea id="waterLines" rows="5" maxlength="410" placeholder="Drink water, human!"></textarea></div>
+                        <div class="field" style="margin-top: 12px;"><label for="walkLines">Walk</label><textarea id="walkLines" rows="5" maxlength="410" placeholder="Get up and walk!"></textarea></div>
+                        <small>One per row, up to 10 rows of 40 letters each. English letters only, no emoji. Leave a box empty to use the built-in lines.</small>
+                        <div class="button-row" style="margin-top: 14px;">
+                            <button type="button" onclick="saveBreakLines()">Save lines</button>
+                        </div>
+                    </div>
+                </details>
+            </section>
+
             <section class="panel">
                 <div class="panel-header">
                     <h2 class="panel-title">Focus</h2>
@@ -1778,6 +1790,7 @@ input[type="submit"]:disabled,
                 <div class="toggle-grid" style="margin-top: 12px;">
                     <label class="toggle"><span>Running</span><input data-live type="checkbox" id="focusRunning"></label>
                     <label class="toggle"><span>Break</span><input data-live type="checkbox" id="focusBreakMode"></label>
+                    <label class="toggle"><span>Start again by itself</span><input data-live type="checkbox" id="focusAutoRestart"></label>
                 </div>
 
                 <details open style="margin-top: 14px;">
@@ -2693,6 +2706,7 @@ function applyDashboardState(dashboardState) {
     setChecked("breakEnabled", breakReminder.enabled);
     setChecked("breakWeekdays", breakReminder.weekdaysOnly);
     setChecked("breakWalk", breakReminder.walk);
+    setChecked("breakFlash", breakReminder.flash);
     setValue("breakEvery", breakReminder.everyMinutes ?? 45);
     setValue("breakLength", breakReminder.lengthMinutes ?? 5);
     setValue("breakStart", formatMinutesOfDay(breakReminder.startMinutes ?? (9 * 60)));
@@ -2736,6 +2750,7 @@ function applyDashboardState(dashboardState) {
     setChecked("focusRunning", focus.running);
     setValue("focusRemaining", Math.ceil(focusSecondsLeft(focus.running) / 60));
     setChecked("focusBreakMode", focus.breakMode);
+    setChecked("focusAutoRestart", focus.autoRestart);
 
     const worldClocks = data.worldClocks || [];
     for (let index = 0; index < 2; index += 1) {
@@ -3001,6 +3016,7 @@ function buildConfigPayload() {
             enabled: document.getElementById("breakEnabled").checked,
             weekdaysOnly: document.getElementById("breakWeekdays").checked,
             walk: document.getElementById("breakWalk").checked,
+            flash: document.getElementById("breakFlash").checked,
             everyMinutes: readInt("breakEvery", 45),
             lengthMinutes: readInt("breakLength", 5),
             startMinutes: parseTimeOfDay(document.getElementById("breakStart").value, 9 * 60),
@@ -3071,6 +3087,9 @@ function epochToLocalInput(epoch) {
 function updateTimersFromField(id) {
     if (id === "focusRemaining") {
         focusTimer = { remainingSeconds: Math.max(0, readInt(id, 25)) * 60, updatedAtEpoch: nowEpoch() };
+    } else if (id === "focusDuration" && !document.getElementById("focusRunning").checked) {
+        focusTimer = { remainingSeconds: readInt(id, 25) * 60, updatedAtEpoch: 0 };
+        setValue("focusRemaining", readInt(id, 25));
     } else if (id === "focusRunning") {
         // The box has already changed, so the time left is measured in the previous state.
         const running = document.getElementById(id).checked;
@@ -3094,6 +3113,7 @@ function buildWidgetPayload() {
             label: document.getElementById("focusLabel").value.trim(),
             running: document.getElementById("focusRunning").checked,
             breakMode: document.getElementById("focusBreakMode").checked,
+            autoRestart: document.getElementById("focusAutoRestart").checked,
             durationMinutes: readInt("focusDuration", 25),
             ...focusTimer
         },
@@ -3631,6 +3651,58 @@ function displayImage() {
         });
 }
 
+async function loadBreakInfo(withLines = false) {
+    try {
+        const response = await request("/break.json");
+        if (!response.ok) {
+            return;
+        }
+        const info = await response.json();
+        const kind = info.walk ? "walk" : "water";
+        let text = "No more breaks today";
+        if (info.left > 0) {
+            text = `${info.walk ? "Walk" : "Water"} break now`;
+        } else if (info.next >= 0) {
+            const at = new Date(Date.now() + info.next * 1000);
+            text = `Next: ${kind} at ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+        }
+        document.getElementById("breakNext").textContent = text;
+        if (withLines) {
+            setValue("waterLines", info.waterLines || "");
+            setValue("walkLines", info.walkLines || "");
+        }
+    } catch (error) {
+        console.error(error);
+    }
+}
+
+window.setInterval(() => {
+    if (authenticated && !document.hidden && !hydrating &&
+        document.getElementById("panel-widgets").classList.contains("active")) {
+        loadBreakInfo();
+    }
+}, 60000);
+
+async function saveBreakLines() {
+    try {
+        for (const kind of ["water", "walk"]) {
+            const response = await request(`/break/lines?kind=${kind}`, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain" },
+                body: document.getElementById(`${kind}Lines`).value
+            });
+            if (!response.ok) {
+                throw new Error("Lines not saved");
+            }
+        }
+        await loadBreakInfo(true);  // show what was kept
+        setSyncState("Lines saved", "live");
+    } catch (error) {
+        console.error(error);
+        setSyncState("Lines not saved", "error");
+    }
+}
+
 function controlBreak(query) {
     flushLiveSync()
         .then(() => request(`/break?${query}`, { method: "POST" }))
@@ -3639,6 +3711,7 @@ function controlBreak(query) {
                 throw new Error("Break not changed");
             }
             setSyncState(query === "action=stop" ? "Break ended" : "Break started", "live");
+            return loadBreakInfo();
         })
         .catch((error) => {
             console.error(error);
@@ -3954,6 +4027,7 @@ async function loadAllState() {
         // Separate request: a Spotify failure must not take the whole dashboard down with
         // it, and loadSpotifyState() already swallows its own errors.
         await loadSpotifyState();
+        await loadBreakInfo(true);
 
         const firmwareVersion = versionState.version || "Unknown";
         const storageText = `${formatBytes(spaceState.free)} free`;

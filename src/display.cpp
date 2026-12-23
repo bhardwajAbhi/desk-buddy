@@ -181,6 +181,7 @@ enum DisplayRenderMode : uint8_t {
     DISPLAY_MODE_TEMP_MESSAGE,
     DISPLAY_MODE_AP,
     DISPLAY_MODE_BREAK,
+    DISPLAY_MODE_FOCUS_DONE,
     DISPLAY_MODE_IMAGE
 };
 
@@ -1625,11 +1626,12 @@ bool hasWeatherContent() {
             feedsHasWeatherData());
 }
 
+// Shown while a session runs or is paused part-way. A timer that is off or has finished
+// has nothing to say, so its page stays out of the rotation.
 bool hasFocusContent() {
-    return dashboardData.focus.running ||
-           dashboardData.focus.breakMode ||
-           dashboardData.focus.label[0] != '\0' ||
-           dashboardData.focus.remainingSeconds != static_cast<uint32_t>(dashboardData.focus.durationMinutes) * 60UL;
+    return dashboardFocusRemainingSeconds() > 0 &&
+           (dashboardData.focus.running ||
+            dashboardData.focus.remainingSeconds != static_cast<uint32_t>(dashboardData.focus.durationMinutes) * 60UL);
 }
 
 const char* activeClockMessage() {
@@ -4069,6 +4071,25 @@ bool breakScreenVisible() {
     return !displayState.apMode && !displayState.showImage && dashboardBreakSecondsLeft() > 0;
 }
 
+bool focusDoneVisible() {
+    return !displayState.apMode && !displayState.showImage && dashboardFocusDone();
+}
+
+// Screens that cover whatever page is up.
+bool takeoverVisible() {
+    return breakScreenVisible() || focusDoneVisible();
+}
+
+void renderFocusDoneScreen() {
+    tft.fillScreen(TFT_BLACK);
+    drawFace(face::MOOD_HAPPY, kFaceEyeY - 10);
+    drawBigText(dashboardData.focus.breakMode ? "Break over. Back to it." : "Done! Well focused.",
+                8, 164, 224, 28, TFT_WHITE, TFT_BLACK, 3);
+    if (dashboardData.focus.autoRestart) {
+        drawBigText("Next round in a minute", 8, 196, 224, 24, kFaceTeal, TFT_BLACK, 3);
+    }
+}
+
 void updateBreakDynamicArea(int32_t secondsLeft) {
     const uint16_t barColor = dashboardBreakIsWalk() ? kFaceGreen : kFaceWater;
     const int barX = 12;
@@ -4092,8 +4113,11 @@ void renderBreakScreen(int32_t secondsLeft) {
     if (goodbye) {
         message = walk ? "Nice walk! Back to it." : "Good human! Back to it.";
     } else {
-        message = walk ? FPSTR(kWalkMessages[number % kWalkMessageCount])
-                       : FPSTR(kWaterMessages[number % kWaterMessageCount]);
+        message = dashboardBreakLine(walk, number);  // the user's own lines come first
+        if (message.length() == 0) {
+            message = walk ? FPSTR(kWalkMessages[number % kWalkMessageCount])
+                           : FPSTR(kWaterMessages[number % kWaterMessageCount]);
+        }
     }
     tft.fillScreen(TFT_BLACK);
     drawFace(goodbye ? face::MOOD_HAPPY : walk ? face::MOOD_RESTLESS : face::MOOD_THIRSTY, kBreakEyeY);
@@ -4211,7 +4235,7 @@ void renderDashboardPageCached() {
 // Runs straight from loop(): the equaliser needs ~12 fps and the page tick gives 2.
 void displaySpotifyEqualizerTick() {
     if (displayState.currentPage != DASHBOARD_PAGE_SPOTIFY ||
-        displayState.showImage || displayState.apMode || breakScreenVisible()) {
+        displayState.showImage || displayState.apMode || takeoverVisible()) {
         return;
     }
     const bool isText = dashboardConfig.spotifyFace == DASHBOARD_SPOTIFY_FACE_TEXT;
@@ -4289,6 +4313,9 @@ int breakFlashBrightness = 0;
 unsigned long breakFlashMs = 0;
 
 void startBreakFlash() {
+    if (!dashboardConfig.breakFlash) {
+        return;
+    }
     if (breakFlashStep >= kBreakFlashSteps) {
         breakFlashBrightness = appliedBrightness;
     }
@@ -4312,7 +4339,8 @@ void tickBreakFlash() {
 void displayFaceTick() {
     tickBreakFlash();
 
-    const bool onBreak = renderCache.mode == DISPLAY_MODE_BREAK;
+    const bool onBreak = renderCache.mode == DISPLAY_MODE_BREAK ||
+                         renderCache.mode == DISPLAY_MODE_FOCUS_DONE;
     const bool onFacePage = renderCache.mode == DISPLAY_MODE_DASHBOARD &&
                             renderCache.page == DASHBOARD_PAGE_FACE;
     if (!renderCache.valid || (!onBreak && !onFacePage) || displayState.showImage ||
@@ -4537,6 +4565,22 @@ void displayUpdate() {
         return;
     }
 
+    if (focusDoneVisible()) {
+        if (renderCache.valid && renderCache.mode == DISPLAY_MODE_FOCUS_DONE) {
+            return;
+        }
+        renderFocusDoneScreen();
+        startBreakFlash();
+        renderCache.valid = true;
+        renderCache.mode = DISPLAY_MODE_FOCUS_DONE;
+        renderCache.page = 0;
+        renderCache.theme = activeThemeIdValue();
+        renderCache.staticHash = 0;
+        renderCache.dynamicHash = 0;
+        renderCache.imagePath[0] = '\0';
+        return;
+    }
+
     renderDashboardPageCached();
 }
 
@@ -4734,7 +4778,7 @@ bool displaySetPage(uint8_t page, bool smoothTransition) {
         return false;
     }
 
-    if (breakScreenVisible()) {
+    if (takeoverVisible()) {
         return false;  // pages wait until the break is over
     }
 
