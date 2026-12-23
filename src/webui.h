@@ -1745,8 +1745,8 @@ input[type="submit"]:disabled,
 
                 <div class="field"><label for="focusLabel">Label</label><input data-live type="text" id="focusLabel" placeholder="Focus Session"></div>
                 <div class="grid two" style="margin-top: 12px;">
-                    <div class="field"><label for="focusDuration">Duration</label><input data-live type="number" id="focusDuration" min="1" max="240"></div>
-                    <div class="field"><label for="focusRemaining">Remaining</label><input data-live type="number" id="focusRemaining" min="0" max="1440"></div>
+                    <div class="field"><label for="focusDuration">Duration (minutes)</label><input data-live type="number" id="focusDuration" min="1" max="240"></div>
+                    <div class="field"><label for="focusRemaining">Remaining (minutes)</label><input data-live type="number" id="focusRemaining" min="0" max="1440"></div>
                 </div>
                 <div class="toggle-grid" style="margin-top: 12px;">
                     <label class="toggle"><span>Running</span><input data-live type="checkbox" id="focusRunning"></label>
@@ -1778,9 +1778,9 @@ input[type="submit"]:disabled,
                 <details open>
                     <summary>Event</summary>
                     <div class="details-body">
-                        <div class="field"><label for="eventTitle">Title</label><input data-live type="text" id="eventTitle"></div>
-                        <div class="field" style="margin-top: 12px;"><label for="eventSubtitle">Subtitle</label><input data-live type="text" id="eventSubtitle"></div>
-                        <div class="field" style="margin-top: 12px;"><label for="eventCountdown">Countdown (minutes)</label><input data-live type="number" id="eventCountdown" min="0" max="10080"></div>
+                        <div class="field"><label for="eventTitle">Title</label><input data-live type="text" id="eventTitle" maxlength="31"></div>
+                        <div class="field" style="margin-top: 12px;"><label for="eventSubtitle">Subtitle</label><input data-live type="text" id="eventSubtitle" maxlength="23"></div>
+                        <div class="field" style="margin-top: 12px;"><label for="eventEnd">Ends on</label><input data-live type="datetime-local" id="eventEnd" max="2099-12-31T23:59"></div>
                     </div>
                 </details>
 
@@ -2692,8 +2692,12 @@ function applyDashboardState(dashboardState) {
     const focus = data.focus || {};
     setValue("focusLabel", focus.label || "");
     setValue("focusDuration", focus.durationMinutes ?? 25);
-    setValue("focusRemaining", Math.round((focus.remainingSeconds ?? 1500) / 60));
+    focusTimer = {
+        remainingSeconds: focus.remainingSeconds ?? 1500,
+        updatedAtEpoch: focus.updatedAtEpoch ?? 0
+    };
     setChecked("focusRunning", focus.running);
+    setValue("focusRemaining", Math.ceil(focusSecondsLeft(focus.running) / 60));
     setChecked("focusBreakMode", focus.breakMode);
 
     const worldClocks = data.worldClocks || [];
@@ -2707,7 +2711,13 @@ function applyDashboardState(dashboardState) {
     const eventData = data.event || {};
     setValue("eventTitle", eventData.title || "");
     setValue("eventSubtitle", eventData.subtitle || "");
-    setValue("eventCountdown", Math.round((eventData.remainingSeconds ?? 0) / 60));
+    eventTimer = {
+        remainingSeconds: eventData.remainingSeconds ?? 0,
+        updatedAtEpoch: eventData.updatedAtEpoch ?? 0
+    };
+    setValue("eventEnd", eventTimer.updatedAtEpoch
+        ? epochToLocalInput(eventTimer.updatedAtEpoch + eventTimer.remainingSeconds)
+        : "");
 
     const quote = data.quote || {};
     setValue("quoteText", quote.text || "");
@@ -2991,6 +3001,47 @@ function applyClockColors(colors = {}) {
     });
 }
 
+// Both countdowns are stored as "seconds left at this moment". The page keeps the pair it
+// loaded and sends it back unchanged, so saving other settings never restarts them. Only
+// editing a countdown's own field replaces the pair.
+let focusTimer = { remainingSeconds: 1500, updatedAtEpoch: 0 };
+let eventTimer = { remainingSeconds: 0, updatedAtEpoch: 0 };
+
+function nowEpoch() {
+    return Math.floor(Date.now() / 1000);
+}
+
+function focusSecondsLeft(running) {
+    const elapsed = running && focusTimer.updatedAtEpoch ? nowEpoch() - focusTimer.updatedAtEpoch : 0;
+    return Math.max(0, focusTimer.remainingSeconds - Math.max(0, elapsed));
+}
+
+function epochToLocalInput(epoch) {
+    const date = new Date(epoch * 1000);
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function updateTimersFromField(id) {
+    if (id === "focusRemaining") {
+        focusTimer = { remainingSeconds: Math.max(0, readInt(id, 25)) * 60, updatedAtEpoch: nowEpoch() };
+    } else if (id === "focusRunning") {
+        // The box has already changed, so the time left is measured in the previous state.
+        const running = document.getElementById(id).checked;
+        let left = focusSecondsLeft(!running);
+        if (running && left === 0) {
+            left = readInt("focusDuration", 25) * 60;  // finished: start a new round
+        }
+        focusTimer = { remainingSeconds: left, updatedAtEpoch: nowEpoch() };
+        setValue("focusRemaining", Math.ceil(left / 60));
+    } else if (id === "eventEnd") {
+        const end = Date.parse(document.getElementById(id).value) / 1000;
+        eventTimer = Number.isFinite(end)
+            ? { remainingSeconds: Math.max(0, Math.round(end - nowEpoch())), updatedAtEpoch: nowEpoch() }
+            : { remainingSeconds: 0, updatedAtEpoch: 0 };
+    }
+}
+
 function buildWidgetPayload() {
     return {
         focus: {
@@ -2998,7 +3049,7 @@ function buildWidgetPayload() {
             running: document.getElementById("focusRunning").checked,
             breakMode: document.getElementById("focusBreakMode").checked,
             durationMinutes: readInt("focusDuration", 25),
-            remainingSeconds: readInt("focusRemaining", 25) * 60
+            ...focusTimer
         },
         worldClocks: [0, 1].map((index) => ({
             enabled: document.getElementById(`worldEnabled${index}`).checked,
@@ -3008,7 +3059,7 @@ function buildWidgetPayload() {
         event: {
             title: document.getElementById("eventTitle").value.trim(),
             subtitle: document.getElementById("eventSubtitle").value.trim(),
-            remainingSeconds: readInt("eventCountdown", 0) * 60
+            ...eventTimer
         },
         quote: {
             text: document.getElementById("quoteText").value.trim(),
@@ -3894,6 +3945,7 @@ document.addEventListener("input", (event) => {
     }
 
     if (event.target.matches("[data-live]")) {
+        updateTimersFromField(event.target.id);
         if (event.target.id === "deviceName") {
             updateDeviceIdentityPreview();
             scheduleLiveSync(260);
@@ -4005,6 +4057,7 @@ document.addEventListener("change", (event) => {
     }
 
     if (event.target.matches("[data-live]")) {
+        updateTimersFromField(event.target.id);
         scheduleLiveSync(100);
     }
 });

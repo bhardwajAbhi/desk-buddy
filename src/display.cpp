@@ -527,20 +527,32 @@ String formatDuration(int32_t totalSeconds) {
     return String(buffer);
 }
 
+// Two lines split by '\n': the big part, then the smaller rest (may be empty).
+// The largest unit leads, so a deadline six days away reads "6 days" and not "152h".
 String formatRelativeCountdown(int32_t totalSeconds) {
-    int32_t boundedSeconds = (totalSeconds > 0) ? totalSeconds : 0;
-    if (boundedSeconds <= 0) {
-        return "Now";
+    if (totalSeconds <= 0) {
+        return "Time's up!\n";
     }
 
-    int32_t hours = boundedSeconds / 3600;
-    int32_t minutes = (boundedSeconds % 3600) / 60;
+    int32_t days = totalSeconds / 86400;
+    int32_t hours = (totalSeconds % 86400) / 3600;
+    int32_t minutes = (totalSeconds % 3600) / 60;
+
+    if (days > 0) {
+        String text = String(days) + (days == 1 ? " day\n" : " days\n");
+        if (hours > 0) {
+            text += String("and ") + String(hours) + (hours == 1 ? " hour left" : " hours left");
+        } else {
+            text += "left";
+        }
+        return text;
+    }
 
     if (hours > 0) {
-        return "in " + String(hours) + "h " + String(minutes) + "m";
+        return String(hours) + "h " + String(minutes) + "m\nleft";
     }
 
-    return "in " + String((minutes > 1) ? minutes : 1) + "m";
+    return String(max(minutes, static_cast<int32_t>(1))) + " min\nleft";
 }
 
 String formatUtcOffset(long offsetSeconds) {
@@ -844,6 +856,8 @@ void drawBadge(int x, int y, int width, int height, const String &label, uint16_
     tft.drawString(label, x + (width / 2), y + (height / 2), FONT_LABEL);
 }
 
+String fitTextToWidth(const String &text, int font, int maxWidth);
+
 void drawWrappedCenteredText(const String &text,
                              int centerX,
                              int startY,
@@ -861,6 +875,114 @@ void drawWrappedCenteredText(const String &text,
     for (size_t lineIndex = 0; lineIndex < lines.size(); ++lineIndex) {
         tft.drawString(lines[lineIndex], centerX, startY + (lineIndex * lineHeight), font);
     }
+}
+
+// Smooth-looking proportional fonts for text meant to be read across a desk.
+// Their bitmaps stay in flash, so they cost no RAM.
+struct BigFont {
+    const GFXfont *font;
+    int lineHeight;
+};
+
+const BigFont kBigFonts[] = {
+    {&FreeSansBold24pt7b, 44},
+    {&FreeSansBold18pt7b, 34},
+    {&FreeSansBold12pt7b, 25},
+    {&FreeSansBold9pt7b, 19},
+};
+constexpr size_t kBigFontCount = sizeof(kBigFonts) / sizeof(kBigFonts[0]);
+
+// Splits text into lines for the free font that is currently set. Returns false if a
+// single word is wider than the box.
+bool wrapBigText(const String &text, int maxWidth, std::vector<String> &lines) {
+    lines.clear();
+    String line;
+    bool fits = true;
+    int start = 0;
+    const int length = static_cast<int>(text.length());
+
+    while (start < length) {
+        int end = text.indexOf(' ', start);
+        if (end < 0) {
+            end = length;
+        }
+        String word = text.substring(start, end);
+        start = end + 1;
+        if (word.length() == 0) {
+            continue;
+        }
+        if (tft.textWidth(word) > maxWidth) {
+            fits = false;
+        }
+
+        String candidate = line.length() > 0 ? line + " " + word : word;
+        if (line.length() > 0 && tft.textWidth(candidate) > maxWidth) {
+            lines.push_back(line);
+            line = word;
+        } else {
+            line = candidate;
+        }
+    }
+    if (line.length() > 0) {
+        lines.push_back(line);
+    }
+    return fits;
+}
+
+// Draws text centred in a box, in the largest font that fits all of it.
+void drawBigText(const String &text, int x, int y, int width, int height,
+                 uint16_t textColor, uint16_t backgroundColor) {
+    std::vector<String> lines;
+    size_t index = 0;
+    for (; index < kBigFontCount; ++index) {
+        tft.setFreeFont(kBigFonts[index].font);
+        bool fits = wrapBigText(text, width, lines);
+        if (fits && static_cast<int>(lines.size()) * kBigFonts[index].lineHeight <= height) {
+            break;
+        }
+    }
+    if (index == kBigFontCount) {
+        index = kBigFontCount - 1;  // still too long: use the smallest and cut what is left
+    }
+
+    const int lineHeight = kBigFonts[index].lineHeight;
+    const int lineCount = min(static_cast<int>(lines.size()), max(1, height / lineHeight));
+    const int top = y + (height - lineCount * lineHeight) / 2;
+
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(textColor, backgroundColor);
+    for (int line = 0; line < lineCount; ++line) {
+        tft.drawString(fitTextToWidth(lines[line], FONT_INFO, width),
+                       x + width / 2, top + line * lineHeight + lineHeight / 2, FONT_INFO);
+    }
+    tft.setTextFont(FONT_INFO);  // back to the built-in fonts for everything else
+}
+
+// Draws one line of bold text at (x, y), in the largest font from `firstFont` down that
+// fits. `firstFont` is an index into kBigFonts: 0 is the largest, 3 the smallest.
+void drawBoldText(const String &text, int x, int y, int maxWidth, uint8_t datum,
+                  size_t firstFont, uint16_t textColor, uint16_t backgroundColor) {
+    for (size_t index = firstFont; index < kBigFontCount; ++index) {
+        tft.setFreeFont(kBigFonts[index].font);
+        if (tft.textWidth(text) <= maxWidth) {
+            break;
+        }
+    }
+    tft.setTextDatum(datum);
+    tft.setTextColor(textColor, backgroundColor);
+    tft.drawString(fitTextToWidth(text, FONT_INFO, maxWidth), x, y, FONT_INFO);
+    tft.setTextFont(FONT_INFO);  // back to the built-in fonts for everything else
+}
+
+// The IP address is too long for the bold fonts, so it is drawn twice, one pixel apart.
+void drawThickLabel(const String &text, int x, int y, uint8_t datum,
+                    uint16_t textColor, uint16_t backgroundColor) {
+    tft.setTextDatum(datum);
+    tft.setTextFont(FONT_LABEL);
+    tft.setTextColor(textColor, backgroundColor);
+    tft.drawString(text, x, y, FONT_LABEL);
+    tft.setTextColor(textColor);  // no background, so the first copy stays visible
+    tft.drawString(text, x + 1, y, FONT_LABEL);
 }
 
 int chooseFittingFont(const String &text, int maxWidth, const int *fontCandidates, size_t fontCandidateCount) {
@@ -1115,24 +1237,22 @@ void drawScreenChrome(const String &title) {
     tft.fillScreen(theme.background);
     tft.fillRoundRect(chromeX, chromeY, chromeWidth, chromeHeight, 12, theme.surfaceAlt);
     tft.fillCircle(chromeX + 14, chromeY + (chromeHeight / 2), 4, theme.accent);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextFont(FONT_LABEL);
-    tft.setTextColor(theme.text, theme.surfaceAlt);
-    tft.drawString(title, chromeX + 26, chromeY + 5, FONT_LABEL);
 
     String subtitle = headerSubtitle();
+    int titleWidth = chromeWidth - 36;
     if (!subtitle.isEmpty()) {
-        int chipWidth = min(94, tft.textWidth(subtitle, FONT_INFO) + 16);
+        int chipWidth = tft.textWidth(subtitle, FONT_LABEL) + 14;
+        titleWidth -= chipWidth + 4;
         int chipHeight = 18;
         int chipX = chromeX + chromeWidth - chipWidth - 6;
         int chipY = chromeY + 4;
 
         tft.fillRoundRect(chipX, chipY, chipWidth, chipHeight, chipHeight / 2, theme.background);
-        tft.setTextDatum(MC_DATUM);
-        tft.setTextFont(FONT_INFO);
-        tft.setTextColor(theme.muted, theme.background);
-        tft.drawString(subtitle, chipX + (chipWidth / 2), chipY + (chipHeight / 2), FONT_INFO);
+        drawThickLabel(subtitle, chipX + (chipWidth / 2), chipY + (chipHeight / 2), MC_DATUM,
+                       theme.text, theme.background);
     }
+    drawBoldText(title, chromeX + 26, chromeY + (chromeHeight / 2), titleWidth, ML_DATUM, 3,
+                 theme.text, theme.surfaceAlt);
 }
 
 void drawPlaceholder(const String &title, const String &message) {
@@ -1991,8 +2111,9 @@ void updateCardsDynamicArea() {
 
     String metaLine = formatClockMetaLine(isPm);
     if (!clockMetaCache.valid || strcmp(clockMetaCache.metaLine, metaLine.c_str()) != 0) {
-        drawPaddedText(metaLine, DISPLAY_WIDTH / 2, kClockMetaY, TC_DATUM, FONT_BODY,
-                       kClockDynamicRegionWidth, theme.muted, theme.surface);
+        tft.fillRect(kClockDynamicRegionX, kClockMetaY - 4, kClockDynamicRegionWidth, 30, theme.surface);
+        drawBoldText(metaLine, DISPLAY_WIDTH / 2, kClockMetaY + 10, kClockDynamicRegionWidth - 8,
+                     MC_DATUM, 2, theme.text, theme.surface);
         updateClockMetaCache(metaLine);
     }
 }
@@ -2237,60 +2358,103 @@ void renderSpotifyPage() {
 void updateFocusDynamicArea() {
     const ThemePalette &theme = activeTheme();
     int32_t remainingSeconds = dashboardFocusRemainingSeconds();
+    const bool finished = dashboardData.focus.running && remainingSeconds <= 0;
 
-    tft.fillRect(20, 92, 200, 112, theme.surface);
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextFont(FONT_HUGE);
-    tft.setTextColor(theme.text, theme.surface);
-    tft.drawString(formatDuration(remainingSeconds), 120, 106, FONT_HUGE);
-
-    int progressWidth = 184;
-    int progressHeight = 8;
-    int progressX = 28;
-    int progressY = 178;
-    tft.fillRoundRect(progressX, progressY, progressWidth, progressHeight, 4, theme.surfaceAlt);
-    if (dashboardData.focus.durationMinutes > 0) {
-        uint32_t totalSeconds = static_cast<uint32_t>(dashboardData.focus.durationMinutes) * 60UL;
-        uint32_t boundedRemaining = remainingSeconds > 0 ? static_cast<uint32_t>(remainingSeconds) : 0U;
-        uint32_t elapsedSeconds = (boundedRemaining < totalSeconds) ? (totalSeconds - boundedRemaining) : totalSeconds;
-        uint32_t safeTotal = totalSeconds > 0 ? totalSeconds : 1U;
-        int filledWidth = map(elapsedSeconds, 0, safeTotal, 0, progressWidth);
-        filledWidth = constrain(filledWidth, 0, progressWidth);
-        if (filledWidth > 0) {
-            tft.fillRoundRect(progressX, progressY, filledWidth, progressHeight, 4, theme.accent);
-        }
+    tft.fillRect(16, 106, 208, 80, theme.surface);
+    if (finished) {
+        drawBigText("Time's up!", 16, 106, 208, 54, theme.warning, theme.surface);
+    } else {
+        tft.setTextDatum(TC_DATUM);
+        tft.setTextFont(FONT_HUGE);
+        tft.setTextColor(theme.text, theme.surface);
+        tft.drawString(formatDuration(remainingSeconds), 120, 109, FONT_HUGE);
     }
 
-    tft.setTextFont(FONT_INFO);
-    tft.setTextColor(theme.muted, theme.surface);
-    tft.drawString("Duration " + String(dashboardData.focus.durationMinutes) + " min", 120, 196, FONT_INFO);
+    const int progressWidth = 200;
+    const int progressHeight = 12;
+    const int progressX = 20;
+    const int progressY = 170;
+    tft.fillRoundRect(progressX, progressY, progressWidth, progressHeight, 6, theme.surfaceAlt);
+
+    int32_t totalSeconds = static_cast<int32_t>(dashboardData.focus.durationMinutes) * 60;
+    if (totalSeconds > 0) {
+        int32_t elapsedSeconds = constrain(totalSeconds - remainingSeconds, 0, totalSeconds);
+        int filledWidth = map(elapsedSeconds, 0, totalSeconds, 0, progressWidth);
+        if (filledWidth >= progressHeight) {
+            tft.fillRoundRect(progressX, progressY, filledWidth, progressHeight, 6,
+                              finished ? theme.warning : theme.accent);
+        }
+    }
+}
+
+constexpr int kWorldRowHeight = 94;
+
+// Two cities fill the panel; a single one sits in the middle of it.
+int worldFirstRowY() {
+    int count = 0;
+    for (uint8_t clockIndex = 0; clockIndex < DASHBOARD_WORLD_CLOCK_COUNT; ++clockIndex) {
+        const WorldClockData &clock = dashboardData.worldClocks[clockIndex];
+        if (clock.enabled && clock.label[0] != '\0') {
+            ++count;
+        }
+    }
+    return count > 1 ? 44 : 92;
 }
 
 void updateWorldDynamicArea() {
     const ThemePalette &theme = activeTheme();
-    int y = 70;
+    int y = worldFirstRowY();
     for (uint8_t clockIndex = 0; clockIndex < DASHBOARD_WORLD_CLOCK_COUNT; ++clockIndex) {
         const WorldClockData &clock = dashboardData.worldClocks[clockIndex];
         if (!clock.enabled || clock.label[0] == '\0') {
             continue;
         }
 
-        tft.fillRect(20, y, 118, 26, theme.surface);
-        tft.setTextDatum(TL_DATUM);
-        tft.setTextFont(FONT_TITLE);
-        tft.setTextColor(theme.text, theme.surface);
-        tft.drawString(formatWorldTime(clock.offsetSeconds), 20, y, FONT_TITLE);
-        y += 72;
+        // The weekday matters: a city far away is often still on yesterday.
+        char weekday[8] = "";
+        bool isPm = false;
+        String timeText = "--:--";
+        if (hasTimeSync()) {
+            time_t now = time(nullptr) + clock.offsetSeconds;
+            tm cityTime;
+            gmtime_r(&now, &cityTime);
+            strftime(weekday, sizeof(weekday), "%a", &cityTime);
+            timeText = formatTimeForTm(cityTime, false, dashboardConfig.use24Hour, &isPm);
+        }
+
+        tft.fillRect(16, y + 32, 208, 52, theme.surface);
+        drawBoldText(timeText, 22, y + 57, 140, ML_DATUM, 0, theme.text, theme.surface);
+        if (!dashboardConfig.use24Hour && hasTimeSync()) {
+            drawBoldText(isPm ? "PM" : "AM", 218, y + 48, 56, MR_DATUM, 3, theme.accent, theme.surface);
+            drawBoldText(weekday, 218, y + 68, 56, MR_DATUM, 3, theme.muted, theme.surface);
+        } else {
+            drawBoldText(weekday, 218, y + 58, 56, MR_DATUM, 3, theme.muted, theme.surface);
+        }
+        y += kWorldRowHeight;
     }
 }
 
 void updateEventDynamicArea() {
     const ThemePalette &theme = activeTheme();
-    tft.fillRect(20, 96, 200, 52, theme.surface);
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextFont(FONT_HUGE);
-    tft.setTextColor(theme.accent, theme.surface);
-    tft.drawString(formatRelativeCountdown(dashboardEventRemainingSeconds()), 120, 100, FONT_HUGE);
+    tft.fillRect(16, 101, 208, 74, theme.surface);
+
+    // Without a date there is nothing to count down to: leave the space empty.
+    if (dashboardData.event.remainingSeconds == 0 && dashboardData.event.updatedAtEpoch == 0) {
+        return;
+    }
+
+    int32_t remainingSeconds = dashboardEventRemainingSeconds();
+    String countdown = formatRelativeCountdown(remainingSeconds);
+    int split = countdown.indexOf('\n');
+    String rest = countdown.substring(split + 1);
+
+    // The last day and the end itself get the warning colour.
+    uint16_t color = remainingSeconds < 86400 ? theme.warning : theme.accent;
+    drawBigText(countdown.substring(0, split), 16, 101, 208, rest.length() > 0 ? 46 : 74,
+                color, theme.surface);
+    if (rest.length() > 0) {
+        drawBigText(rest, 16, 155, 208, 20, theme.text, theme.surface);
+    }
 }
 
 // Slim header for the card face: an accent dot and the IP, no "Clock" title bar - you can
@@ -2298,14 +2462,11 @@ void updateEventDynamicArea() {
 void drawClockHeader() {
     const ThemePalette &theme = activeTheme();
     tft.fillScreen(theme.background);
-    tft.fillCircle(16, 17, 4, theme.accent);
+    tft.fillCircle(14, 15, 4, theme.accent);
 
     String subtitle = headerSubtitle();
     if (!subtitle.isEmpty()) {
-        tft.setTextDatum(TR_DATUM);
-        tft.setTextFont(FONT_INFO);
-        tft.setTextColor(theme.muted, theme.background);
-        tft.drawString(subtitle, DISPLAY_WIDTH - 12, 11, FONT_INFO);
+        drawThickLabel(subtitle, DISPLAY_WIDTH - 13, 7, TR_DATUM, theme.text, theme.background);
     }
 }
 
@@ -2331,9 +2492,6 @@ bool drawClockFallbackMessage(int centerX, int topY, int maxWidth, int font,
 // A rounded time card over a rounded weather card.
 void renderCardsFace() {
     const ThemePalette &theme = activeTheme();
-    const int conditionFonts[] = {FONT_BODY, FONT_LABEL};
-    const int labelFonts[] = {FONT_LABEL, FONT_INFO};
-
     drawClockHeader();
     drawRoundedPanel(8, kClockCardY, 224, kClockCardHeight, theme.surface, theme.surfaceAlt);
 
@@ -2344,18 +2502,18 @@ void renderCardsFace() {
     drawRoundedPanel(8, kClockFooterY, 224, kClockFooterHeight, theme.surfaceAlt, theme.surfaceAlt);
 
     const int iconCenterX = 44;
-    const int iconCenterY = kClockFooterY + 40;
+    const int iconCenterY = kClockFooterY + 32;
     const int textLeft = 82;
 
     if (!hasWeatherContent()) {
         if (weatherWaitingForSync()) {
             drawWeatherIcon(iconCenterX, iconCenterY, 48, -1, theme.muted, theme.muted,
                             theme.surfaceAlt, false, false);
-            drawWrappedCenteredText("Syncing weather...", 150, kClockFooterY + 34, 132,
-                                    FONT_LABEL, theme.muted, theme.surfaceAlt, 2);
+            drawBigText("Getting the weather", 82, kClockFooterY + 8, 142, 76,
+                        theme.text, theme.surfaceAlt);
         } else {
-            drawWrappedCenteredText(activeClockMessage(), 120, kClockFooterY + 30, 192,
-                                    FONT_LABEL, theme.text, theme.surfaceAlt, 2);
+            drawBigText(activeClockMessage(), 16, kClockFooterY + 6, 208, 80,
+                        theme.text, theme.surfaceAlt);
         }
         return;
     }
@@ -2365,45 +2523,35 @@ void renderCardsFace() {
     drawWeatherIcon(iconCenterX, iconCenterY, 48, weather->weatherCode,
                     theme.text, theme.accent, theme.surfaceAlt, context.isNight, context.nearSunEvent);
 
-    // Next sun event under the icon: a small up/down marker plus the time.
-    if (context.nextSunEventMinutes >= 0) {
-        int markerX = 24;
-        int markerY = kClockFooterY + 76;
-        drawTriangleMarker(markerX, markerY - 1, 4, context.isNight,
-                           context.isNight ? theme.accent : theme.muted);
-        char sunText[12];
-        snprintf(sunText, sizeof(sunText), "%d:%02d",
-                 context.nextSunEventMinutes / 60, context.nextSunEventMinutes % 60);
-        drawPaddedText(sunText, markerX + 8, markerY - 4, TL_DATUM, FONT_INFO, 0,
-                       theme.muted, theme.surfaceAlt);
+    // The city sits in the free space at the top left, before the IP address.
+    int cityWidth = DISPLAY_WIDTH - 34;
+    String subtitle = headerSubtitle();
+    if (!subtitle.isEmpty()) {
+        cityWidth -= tft.textWidth(subtitle, FONT_LABEL) + 6;
     }
+    drawBoldText(weather->location[0] != '\0' ? weather->location : "Weather",
+                 24, 15, cityWidth, ML_DATUM, 3, theme.accent, theme.background);
 
-    // Pin the NUMBER's right edge, not the cluster's, so the ring and the unit letter land
-    // in the same place whatever the temperature is.
-    const int tempNumberRight = 202;
-    const int tempTop = kClockFooterY + 6;
-    int tempNumberWidth = tft.textWidth(String(weather->temperature), FONT_TITLE);
-    drawTemperatureCluster(weather->temperature, tempNumberRight - tempNumberWidth, tempTop,
-                           FONT_TITLE, FONT_LABEL, 5, theme.text, theme.accent, theme.surfaceAlt);
+    // Top row: temperature, then the chance of rain on the right.
+    String temperature = String(weather->temperature);
+    tft.setFreeFont(kBigFonts[1].font);
+    const int ringX = textLeft + tft.textWidth(temperature) + 6;
+    drawBoldText(temperature, textLeft, kClockFooterY + 22, 90, ML_DATUM, 1,
+                 theme.text, theme.surfaceAlt);
+    tft.drawCircle(ringX, kClockFooterY + 12, 3, theme.accent);
+    tft.drawCircle(ringX, kClockFooterY + 12, 2, theme.accent);
 
-    // Only the top text row shares height with the digits, so it is the only one bounded by
-    // where they start; the other two now sit below the digits' baseline and get full width.
-    String location = weather->location[0] != '\0' ? weather->location : "Weather";
-    drawAdaptiveText(location, textLeft, kClockFooterY + 8,
-                     max(24, (tempNumberRight - tempNumberWidth) - textLeft - 6), TL_DATUM,
-                     labelFonts, sizeof(labelFonts) / sizeof(labelFonts[0]),
-                     theme.muted, theme.surfaceAlt);
+    drawBoldText("Rain", 222, kClockFooterY + 15, 60, MR_DATUM, 3, theme.accent, theme.surfaceAlt);
+    drawBoldText(String(weather->rainChance) + "%", 222, kClockFooterY + 33, 60, MR_DATUM, 3,
+                 theme.text, theme.surfaceAlt);
 
-    drawAdaptiveText(weatherConditionLine(weather), textLeft, kClockFooterY + 46, 140, TL_DATUM,
-                     conditionFonts, sizeof(conditionFonts) / sizeof(conditionFonts[0]),
-                     weatherIsStale() ? theme.warning : theme.text, theme.surfaceAlt);
+    drawBoldText(weatherConditionLine(weather), textLeft, kClockFooterY + 50, 224 - textLeft,
+                 ML_DATUM, 3, weatherIsStale() ? theme.warning : theme.text, theme.surfaceAlt);
 
-    char summary[40];
-    snprintf(summary, sizeof(summary), "H %d  L %d  Rain %d%%",
-             weather->high, weather->low, weather->rainChance);
-    drawAdaptiveText(summary, textLeft, kClockFooterY + 74, 140, TL_DATUM,
-                     labelFonts, sizeof(labelFonts) / sizeof(labelFonts[0]),
-                     theme.muted, theme.surfaceAlt);
+    char summary[32];
+    snprintf(summary, sizeof(summary), "High %d   Low %d", weather->high, weather->low);
+    drawBoldText(summary, DISPLAY_WIDTH / 2, kClockFooterY + 74, 208, MC_DATUM, 3,
+                 theme.text, theme.surfaceAlt);
 }
 
 // --- face: bold --------------------------------------------------------------
@@ -3566,23 +3714,18 @@ void renderFocusPage() {
 
     const ThemePalette &theme = activeTheme();
     drawScreenChrome("Focus");
+    drawRoundedPanel(8, 40, 224, 192, theme.surface, theme.surfaceAlt);
 
-    drawRoundedPanel(8, 36, 224, 184, theme.surface, theme.surfaceAlt);
-    drawBadge(18, 48, 64, 20, dashboardData.focus.breakMode ? "Break" : "Focus", theme.accentSoft, theme.accent);
-
-    if (dashboardData.focus.running) {
-        drawBadge(166, 48, 54, 20, "Active", theme.positive, theme.background);
-    } else {
-        drawBadge(170, 48, 50, 20, "Ready", theme.surfaceAlt, theme.text);
-    }
-
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextFont(FONT_INFO);
-    tft.setTextColor(theme.muted, theme.surface);
-    tft.drawString(dashboardData.focus.label[0] != '\0' ? dashboardData.focus.label : "Session",
-                   120, 76, FONT_INFO);
-
+    drawBigText(dashboardData.focus.label[0] != '\0' ? dashboardData.focus.label : "Session",
+                16, 46, 208, 54, theme.text, theme.surface);
     updateFocusDynamicArea();
+
+    String footer = dashboardData.focus.breakMode ? "Break, " : "Focus, ";
+    footer += String(dashboardData.focus.durationMinutes) + " min";
+    if (!dashboardData.focus.running) {
+        footer += " (off)";
+    }
+    drawBigText(footer, 16, 196, 208, 26, theme.muted, theme.surface);
 }
 
 void renderWorldPage() {
@@ -3593,11 +3736,10 @@ void renderWorldPage() {
     }
 
     drawScreenChrome("World");
-    drawRoundedPanel(8, 36, 224, 184, theme.surface, theme.surfaceAlt);
+    drawRoundedPanel(8, 40, 224, 192, theme.surface, theme.surfaceAlt);
 
-    int y = 52;
+    int y = worldFirstRowY();
     bool firstRow = true;
-    const int offsetFonts[] = {FONT_INFO};
     for (uint8_t clockIndex = 0; clockIndex < DASHBOARD_WORLD_CLOCK_COUNT; ++clockIndex) {
         const WorldClockData &clock = dashboardData.worldClocks[clockIndex];
         if (!clock.enabled || clock.label[0] == '\0') {
@@ -3605,24 +3747,10 @@ void renderWorldPage() {
         }
 
         if (!firstRow) {
-            drawDividerLine(20, y - 10, 184, theme.surfaceAlt);
+            drawDividerLine(20, y - 5, 200, theme.surfaceAlt);
         }
-
-        tft.setTextDatum(TL_DATUM);
-        tft.setTextFont(FONT_INFO);
-        tft.setTextColor(theme.muted, theme.surface);
-        tft.drawString(clock.label, 20, y, FONT_INFO);
-
-        drawAdaptiveText(formatUtcOffset(clock.offsetSeconds),
-                         220,
-                         y,
-                         88,
-                         TR_DATUM,
-                         offsetFonts,
-                         sizeof(offsetFonts) / sizeof(offsetFonts[0]),
-                         theme.accent,
-                         theme.surface);
-        y += 72;
+        drawBoldText(clock.label, 22, y + 20, 196, ML_DATUM, 2, theme.accent, theme.surface);
+        y += kWorldRowHeight;
         firstRow = false;
     }
 
@@ -3637,23 +3765,15 @@ void renderEventPage() {
     }
 
     drawScreenChrome("Event");
-    drawRoundedPanel(8, 36, 224, 184, theme.surface, theme.surfaceAlt);
+    drawRoundedPanel(8, 40, 224, 192, theme.surface, theme.surfaceAlt);
 
-    drawWrappedCenteredText(dashboardData.event.title[0] != '\0' ? dashboardData.event.title : "Upcoming",
-                            120, 56, 186, FONT_BODY, theme.text, theme.surface, 2);
-    tft.fillRoundRect(104, 82, 32, 4, 2, theme.accentSoft);
-
+    drawBigText(dashboardData.event.title[0] != '\0' ? dashboardData.event.title : "Upcoming",
+                16, 46, 208, 54, theme.text, theme.surface);
     updateEventDynamicArea();
 
     if (dashboardData.event.subtitle[0] != '\0') {
-        drawWrappedCenteredText(dashboardData.event.subtitle,
-                                120,
-                                178,
-                                184,
-                                FONT_INFO,
-                                theme.muted,
-                                theme.surface,
-                                2);
+        drawDividerLine(28, 179, 184, theme.surfaceAlt);
+        drawBigText(dashboardData.event.subtitle, 16, 184, 208, 44, theme.muted, theme.surface);
     }
 }
 
@@ -3665,30 +3785,14 @@ void renderQuotePage() {
     }
 
     drawScreenChrome("Quote");
-    drawRoundedPanel(8, 36, 224, 184, theme.surface, theme.surfaceAlt);
+    drawRoundedPanel(8, 40, 224, 192, theme.surface, theme.surfaceAlt);
 
-    tft.setTextDatum(TC_DATUM);
-    tft.fillRoundRect(100, 52, 40, 40, 20, theme.accentSoft);
-    tft.setTextFont(FONT_TITLE);
-    tft.setTextColor(theme.accent, theme.accentSoft);
-    tft.drawString("\"", 120, 60, FONT_TITLE);
-
-    drawWrappedCenteredText(safeCString(dashboardData.quote.text),
-                            120, 104, 186, FONT_LABEL, theme.text, theme.surface, 4);
-
-    if (dashboardData.quote.author[0] != '\0') {
-        int chipWidth = min(160, tft.textWidth(dashboardData.quote.author, FONT_INFO) + 20);
-        int chipX = 120 - (chipWidth / 2);
-        tft.fillRoundRect(chipX, 186, chipWidth, 20, 10, theme.accentSoft);
-        drawAdaptiveText(safeCString(dashboardData.quote.author),
-                         120,
-                         191,
-                         chipWidth - 14,
-                         MC_DATUM,
-                         nullptr,
-                         0,
-                         theme.accent,
-                         theme.accentSoft);
+    const bool hasAuthor = dashboardData.quote.author[0] != '\0';
+    drawBigText(safeCString(dashboardData.quote.text), 16, 46, 208, hasAuthor ? 150 : 180,
+                theme.text, theme.surface);
+    if (hasAuthor) {
+        drawBigText(safeCString(dashboardData.quote.author), 16, 200, 208, 26,
+                    theme.accent, theme.surface);
     }
 }
 
@@ -3700,17 +3804,19 @@ void renderStatusPage() {
     }
 
     drawScreenChrome("Status");
+    drawRoundedPanel(8, 40, 224, 192, theme.surface, theme.surfaceAlt);
 
-    drawRoundedPanel(8, 36, 224, 184, theme.surface, theme.surfaceAlt);
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextFont(FONT_TITLE);
-    tft.setTextColor(theme.text, theme.surface);
-    drawWrappedCenteredText(dashboardData.status.line1[0] != '\0' ? dashboardData.status.line1 : "Status line 1",
-                            120, 74, 184, FONT_BODY, theme.text, theme.surface, 2);
+    const char *line1 = dashboardData.status.line1;
+    const char *line2 = dashboardData.status.line2;
+    if (line1[0] == '\0' || line2[0] == '\0') {
+        // Only one line is filled in: give it the whole panel.
+        drawBigText(line1[0] != '\0' ? line1 : line2, 16, 46, 208, 180, theme.text, theme.surface);
+        return;
+    }
 
-    drawDividerLine(28, 132, 184, theme.surfaceAlt);
-    drawWrappedCenteredText(dashboardData.status.line2[0] != '\0' ? dashboardData.status.line2 : "Status line 2",
-                            120, 150, 184, FONT_LABEL, theme.muted, theme.surface, 2);
+    drawBigText(line1, 16, 46, 208, 88, theme.text, theme.surface);
+    drawDividerLine(28, 136, 184, theme.surfaceAlt);
+    drawBigText(line2, 16, 140, 208, 88, theme.accent, theme.surface);
 }
 
 void renderDashboardPage() {

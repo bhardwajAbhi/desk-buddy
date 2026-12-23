@@ -11,6 +11,7 @@ DashboardData dashboardData;
 namespace {
 
 constexpr uint32_t kValidEpochFloor = 946684800UL;  // 2000-01-01T00:00:00Z
+constexpr uint32_t kEventMaxSeconds = 3650UL * 24UL * 3600UL;  // ten years
 constexpr char kDefaultCustomBackground[] = "#080F1D";
 constexpr char kDefaultCustomSurface[] = "#122035";
 constexpr char kDefaultCustomAccent[] = "#58DAC1";
@@ -240,7 +241,7 @@ void normalizeData() {
     dashboardData.status.line1[sizeof(dashboardData.status.line1) - 1] = '\0';
     dashboardData.status.line2[sizeof(dashboardData.status.line2) - 1] = '\0';
 
-    dashboardData.event.remainingSeconds = constrain(dashboardData.event.remainingSeconds, 0UL, 7UL * 24UL * 3600UL);
+    dashboardData.event.remainingSeconds = min(dashboardData.event.remainingSeconds, kEventMaxSeconds);
     if (dashboardData.focus.updatedAtEpoch != 0 && dashboardData.focus.updatedAtEpoch < kValidEpochFloor) {
         dashboardData.focus.updatedAtEpoch = 0;
     }
