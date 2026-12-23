@@ -1180,6 +1180,21 @@ void handlePage() {
     sendTextResponse(200, "OK");
 }
 
+// POST /break starts a water break now, POST /break?kind=walk a walking one.
+// POST /break?action=stop ends the one on screen.
+void handleBreak() {
+    if (server.arg("action") == "stop") {
+        dashboardStopBreak();
+    } else if (dashboardCurrentEpoch() == 0) {
+        sendTextResponse(409, "The clock does not know the time yet");
+        return;
+    } else {
+        dashboardStartBreak(dashboardConfig.breakLengthMinutes * 60UL, server.arg("kind") == "walk");
+    }
+    displayUpdate();
+    sendTextResponse(200, "OK");
+}
+
 void handleReconfigureWiFi() {
     if (webserverHasPendingNetworkAction()) {
         sendTextResponse(409, "Another network task is already running");
@@ -1318,6 +1333,7 @@ void webserverInit() {
     registerProtectedRoute("/scan", HTTP_GET, handleWiFiScan);
     registerProtectedRoute("/connect", HTTP_POST, handleWiFiConnect);
     registerProtectedRoute("/page", HTTP_POST, handlePage);
+    registerProtectedRoute("/break", HTTP_POST, handleBreak);
     registerProtectedRoute("/image/show", HTTP_POST, handleImageShow);
     registerProtectedRoute("/dashboard/config", HTTP_POST, handleDashboardConfigSave);
     registerProtectedRoute("/dashboard/data", HTTP_POST, handleDashboardDataSave);

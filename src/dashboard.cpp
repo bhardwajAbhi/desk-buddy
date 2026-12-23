@@ -156,7 +156,15 @@ void setConfigDefaults() {
     dashboardConfig.spotifyFace = DASHBOARD_SPOTIFY_FACE_ART;
     dashboardConfig.photoIntervalSec = 15;
     dashboardConfig.photoShuffle = false;
+    dashboardConfig.breakEnabled = true;
+    dashboardConfig.breakEveryMinutes = 45;
+    dashboardConfig.breakLengthMinutes = 5;
+    dashboardConfig.breakStartMinutes = 9 * 60;
+    dashboardConfig.breakEndMinutes = 17 * 60;
+    dashboardConfig.breakWeekdaysOnly = true;
+    dashboardConfig.breakWalk = true;
     dashboardConfig.enabledPages[DASHBOARD_PAGE_CLOCK] = true;  // memset above cleared the rest
+    dashboardConfig.enabledPages[DASHBOARD_PAGE_FACE] = true;
 }
 
 void setDataDefaults() {
@@ -211,6 +219,10 @@ void normalizeConfig() {
         dashboardConfig.spotifyFace = DASHBOARD_SPOTIFY_FACE_ART;
     }
     dashboardConfig.photoIntervalSec = constrain(dashboardConfig.photoIntervalSec, 3, 3600);
+    dashboardConfig.breakEveryMinutes = constrain(dashboardConfig.breakEveryMinutes, 5, 240);
+    dashboardConfig.breakLengthMinutes = constrain(dashboardConfig.breakLengthMinutes, 1, 30);
+    dashboardConfig.breakStartMinutes = normalizeMinutesOfDay(dashboardConfig.breakStartMinutes);
+    dashboardConfig.breakEndMinutes = normalizeMinutesOfDay(dashboardConfig.breakEndMinutes);
     ensureAtLeastOnePageEnabled();
 }
 
@@ -332,7 +344,14 @@ bool configEquals(const DashboardConfig &left, const DashboardConfig &right) {
         left.clockFace != right.clockFace ||
         left.spotifyFace != right.spotifyFace ||
         left.photoIntervalSec != right.photoIntervalSec ||
-        left.photoShuffle != right.photoShuffle) {
+        left.photoShuffle != right.photoShuffle ||
+        left.breakEnabled != right.breakEnabled ||
+        left.breakEveryMinutes != right.breakEveryMinutes ||
+        left.breakLengthMinutes != right.breakLengthMinutes ||
+        left.breakStartMinutes != right.breakStartMinutes ||
+        left.breakEndMinutes != right.breakEndMinutes ||
+        left.breakWeekdaysOnly != right.breakWeekdaysOnly ||
+        left.breakWalk != right.breakWalk) {
         return false;
     }
 
@@ -418,6 +437,15 @@ void fillConfigJson(JsonObject root) {
     nightCustomTheme["accent"] = dashboardConfig.nightCustomAccent;
     nightCustomTheme["text"] = dashboardConfig.nightCustomText;
 
+    JsonObject breakReminder = root["breakReminder"].to<JsonObject>();
+    breakReminder["enabled"] = dashboardConfig.breakEnabled;
+    breakReminder["everyMinutes"] = dashboardConfig.breakEveryMinutes;
+    breakReminder["lengthMinutes"] = dashboardConfig.breakLengthMinutes;
+    breakReminder["startMinutes"] = dashboardConfig.breakStartMinutes;
+    breakReminder["endMinutes"] = dashboardConfig.breakEndMinutes;
+    breakReminder["weekdaysOnly"] = dashboardConfig.breakWeekdaysOnly;
+    breakReminder["walk"] = dashboardConfig.breakWalk;
+
     JsonObject pages = root["pages"].to<JsonObject>();
     pages["clock"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_CLOCK];
     pages["photos"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_PHOTOS];
@@ -429,6 +457,7 @@ void fillConfigJson(JsonObject root) {
     pages["event"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_EVENT];
     pages["quote"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_QUOTE];
     pages["status"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_STATUS];
+    pages["face"] = dashboardConfig.enabledPages[DASHBOARD_PAGE_FACE];
 }
 
 void fillDataJson(JsonObject root) {
@@ -521,6 +550,9 @@ void applyPagesObject(JsonObjectConst pages) {
     }
     if (!pages["status"].isNull()) {
         dashboardConfig.enabledPages[DASHBOARD_PAGE_STATUS] = pages["status"].as<bool>();
+    }
+    if (!pages["face"].isNull()) {
+        dashboardConfig.enabledPages[DASHBOARD_PAGE_FACE] = pages["face"].as<bool>();
     }
 }
 
@@ -659,6 +691,31 @@ void applyConfigObject(JsonObjectConst root) {
         }
         if (!customTheme["text"].isNull()) {
             copyString(dashboardConfig.customText, sizeof(dashboardConfig.customText), customTheme["text"]);
+        }
+    }
+
+    JsonObjectConst breakReminder = root["breakReminder"].as<JsonObjectConst>();
+    if (!breakReminder.isNull()) {
+        if (!breakReminder["enabled"].isNull()) {
+            dashboardConfig.breakEnabled = breakReminder["enabled"].as<bool>();
+        }
+        if (!breakReminder["everyMinutes"].isNull()) {
+            dashboardConfig.breakEveryMinutes = breakReminder["everyMinutes"].as<uint16_t>();
+        }
+        if (!breakReminder["lengthMinutes"].isNull()) {
+            dashboardConfig.breakLengthMinutes = breakReminder["lengthMinutes"].as<uint16_t>();
+        }
+        if (!breakReminder["startMinutes"].isNull()) {
+            dashboardConfig.breakStartMinutes = breakReminder["startMinutes"].as<uint16_t>();
+        }
+        if (!breakReminder["endMinutes"].isNull()) {
+            dashboardConfig.breakEndMinutes = breakReminder["endMinutes"].as<uint16_t>();
+        }
+        if (!breakReminder["weekdaysOnly"].isNull()) {
+            dashboardConfig.breakWeekdaysOnly = breakReminder["weekdaysOnly"].as<bool>();
+        }
+        if (!breakReminder["walk"].isNull()) {
+            dashboardConfig.breakWalk = breakReminder["walk"].as<bool>();
         }
     }
 
@@ -1177,6 +1234,8 @@ const char* dashboardPageName(uint8_t pageId) {
             return "quote";
         case DASHBOARD_PAGE_STATUS:
             return "status";
+        case DASHBOARD_PAGE_FACE:
+            return "face";
         default:
             return "clock";
     }
@@ -1189,6 +1248,103 @@ uint32_t dashboardCurrentEpoch() {
     }
 
     return static_cast<uint32_t>(now);
+}
+
+namespace {
+
+// The schedule comes from the clock time alone: work, break, work, break, counted from the
+// start of the working day. Nothing has to be saved, so a restart cannot upset it.
+struct BreakSchedule {
+    int32_t breakLeft;   // seconds left in the current break, 0 if there is none
+    int32_t untilNext;   // seconds until the next break, -1 if none is left today
+    uint32_t number;     // which break this is, or which one comes next
+    bool walk;           // whether that break is for walking
+};
+
+uint32_t manualBreakEndEpoch = 0;
+bool manualBreakWalk = false;
+uint32_t skippedUntilEpoch = 0;
+
+BreakSchedule breakScheduleNow() {
+    BreakSchedule schedule = {0, -1, 0, false};
+    uint32_t now = dashboardCurrentEpoch();
+    if (now == 0 || !dashboardConfig.breakEnabled) {
+        return schedule;
+    }
+
+    time_t rawNow = static_cast<time_t>(now);
+    tm localTimeInfo;
+    localtime_r(&rawNow, &localTimeInfo);
+    if (dashboardConfig.breakWeekdaysOnly &&
+        (localTimeInfo.tm_wday == 0 || localTimeInfo.tm_wday == 6)) {
+        return schedule;
+    }
+
+    const int32_t start = dashboardConfig.breakStartMinutes * 60L;
+    const int32_t end = dashboardConfig.breakEndMinutes * 60L;
+    const int32_t work = dashboardConfig.breakEveryMinutes * 60L;
+    const int32_t rest = dashboardConfig.breakLengthMinutes * 60L;
+    const int32_t today = localTimeInfo.tm_hour * 3600L + localTimeInfo.tm_min * 60L + localTimeInfo.tm_sec;
+    if (today < start || today >= end) {
+        return schedule;
+    }
+
+    const int32_t cycle = (today - start) / (work + rest);
+    const int32_t position = (today - start) % (work + rest);
+    // Water first, then a walk. Each kind counts its own breaks, so its messages come in turn.
+    schedule.walk = dashboardConfig.breakWalk && cycle % 2 == 1;
+    schedule.number = localTimeInfo.tm_yday * 5U + (dashboardConfig.breakWalk ? cycle / 2 : cycle);
+    if (position >= work) {
+        if (now >= skippedUntilEpoch) {
+            schedule.breakLeft = min(work + rest - position, end - today);
+        }
+    } else if (today + work - position < end) {
+        schedule.untilNext = work - position;
+    }
+    return schedule;
+}
+
+}  // namespace
+
+int32_t dashboardBreakSecondsLeft() {
+    uint32_t now = dashboardCurrentEpoch();
+    if (now != 0 && now < manualBreakEndEpoch) {
+        return static_cast<int32_t>(manualBreakEndEpoch - now);
+    }
+    return breakScheduleNow().breakLeft;
+}
+
+int32_t dashboardNextBreakSeconds() {
+    return breakScheduleNow().untilNext;
+}
+
+uint32_t dashboardBreakNumber() {
+    return breakScheduleNow().number;
+}
+
+bool dashboardBreakIsWalk() {
+    uint32_t now = dashboardCurrentEpoch();
+    if (now != 0 && now < manualBreakEndEpoch) {
+        return manualBreakWalk;
+    }
+    return breakScheduleNow().walk;
+}
+
+void dashboardStartBreak(uint32_t seconds, bool walk) {
+    uint32_t now = dashboardCurrentEpoch();
+    if (now != 0) {
+        manualBreakEndEpoch = now + seconds;
+        manualBreakWalk = walk;
+    }
+}
+
+// Ends the break that is on now. The next one still comes at its usual time.
+void dashboardStopBreak() {
+    manualBreakEndEpoch = 0;
+    int32_t left = breakScheduleNow().breakLeft;
+    if (left > 0) {
+        skippedUntilEpoch = dashboardCurrentEpoch() + left;
+    }
 }
 
 bool dashboardNightModeActive() {

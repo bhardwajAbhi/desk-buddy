@@ -2,6 +2,7 @@
 
 #include "auth.h"
 #include "config.h"
+#include "face.h"
 #include "feeds.h"
 #include "spotify.h"
 #include "turntable.h"
@@ -131,23 +132,26 @@ struct ThemeSelection {
     const char *text;
 };
 
+// Black here means real black. This is a backlit LCD, so a "nearly black" navy or grey adds
+// its own light to what the backlight already leaks and looks faded. Backgrounds and panels
+// are therefore pure black, and anything filled uses a strong colour instead of a dark grey.
 const ThemePalette kThemes[DASHBOARD_THEME_COUNT] = {
     {
-        rgb565(10, 14, 26),     // background - deep navy
-        rgb565(21, 27, 46),     // surface
-        rgb565(30, 38, 64),     // surfaceAlt
+        rgb565(0, 0, 0),        // background - see the note on black above
+        rgb565(0, 0, 0),        // surface
+        rgb565(16, 48, 112),    // surfaceAlt - strong blue for headers and filled cards
         rgb565(111, 211, 199),  // accent - teal, matches the default seconds colour
         rgb565(35, 75, 82),     // accentSoft
         rgb565(237, 241, 250),  // text
-        rgb565(147, 160, 188),  // muted - brighter than upstream so small text reads
+        rgb565(164, 180, 212),  // muted - brighter than upstream so small text reads
         rgb565(123, 214, 167),
         rgb565(255, 180, 171),
         rgb565(255, 210, 128),
     },
     {
-        rgb565(33, 16, 11),
-        rgb565(61, 34, 26),
-        rgb565(74, 43, 32),
+        rgb565(0, 0, 0),
+        rgb565(0, 0, 0),
+        rgb565(112, 44, 16),
         rgb565(255, 183, 77),
         rgb565(118, 75, 35),
         rgb565(255, 239, 232),
@@ -157,9 +161,9 @@ const ThemePalette kThemes[DASHBOARD_THEME_COUNT] = {
         rgb565(255, 214, 120),
     },
     {
-        rgb565(9, 18, 14),
-        rgb565(19, 36, 28),
-        rgb565(26, 47, 37),
+        rgb565(0, 0, 0),
+        rgb565(0, 0, 0),
+        rgb565(12, 80, 44),
         rgb565(165, 230, 174),
         rgb565(47, 83, 60),
         rgb565(232, 247, 236),
@@ -176,6 +180,7 @@ enum DisplayRenderMode : uint8_t {
     DISPLAY_MODE_DASHBOARD = 0,
     DISPLAY_MODE_TEMP_MESSAGE,
     DISPLAY_MODE_AP,
+    DISPLAY_MODE_BREAK,
     DISPLAY_MODE_IMAGE
 };
 
@@ -930,10 +935,11 @@ bool wrapBigText(const String &text, int maxWidth, std::vector<String> &lines) {
 }
 
 // Draws text centred in a box, in the largest font that fits all of it.
+// A larger `firstFont` keeps short texts from being drawn bigger than long ones.
 void drawBigText(const String &text, int x, int y, int width, int height,
-                 uint16_t textColor, uint16_t backgroundColor) {
+                 uint16_t textColor, uint16_t backgroundColor, size_t firstFont = 0) {
     std::vector<String> lines;
-    size_t index = 0;
+    size_t index = firstFont;
     for (; index < kBigFontCount; ++index) {
         tft.setFreeFont(kBigFonts[index].font);
         bool fits = wrapBigText(text, width, lines);
@@ -1709,6 +1715,8 @@ bool dashboardPageHasRenderableContent(uint8_t pageId) {
             return hasQuoteContent();
         case DASHBOARD_PAGE_STATUS:
             return hasStatusContent();
+        case DASHBOARD_PAGE_FACE:
+            return true;
         default:
             return false;
     }
@@ -1914,6 +1922,46 @@ void hashCommonPageState(uint32_t &hash, uint8_t pageId) {
     hashCString(hash, displayState.ipInfo);
 }
 
+// --- the companion face --------------------------------------------------------
+constexpr int32_t kBreakGoodbyeSeconds = 30;   // the face cheers up at the end of a break
+constexpr int32_t kThirstySoonSeconds = 5 * 60;
+
+face::Mood faceMoodNow() {
+    if (!hasTimeSync()) {
+        return face::MOOD_CALM;
+    }
+    int32_t untilBreak = dashboardNextBreakSeconds();
+    if (untilBreak >= 0 && untilBreak <= kThirstySoonSeconds) {
+        return dashboardBreakIsWalk() ? face::MOOD_RESTLESS : face::MOOD_THIRSTY;
+    }
+    int hour = localMinutesOfDay() / 60;
+    if (dashboardNightModeActive() || hour < 6 || hour >= 22) {
+        return face::MOOD_SLEEPY;
+    }
+    return hour < 11 ? face::MOOD_HAPPY : face::MOOD_CALM;
+}
+
+String faceCaption() {
+    if (!hasTimeSync()) {
+        return "Hello!";
+    }
+    int32_t untilBreak = dashboardNextBreakSeconds();
+    switch (faceMoodNow()) {
+        case face::MOOD_THIRSTY:
+            return "Getting thirsty...";
+        case face::MOOD_RESTLESS:
+            return "Legs want a walk...";
+        case face::MOOD_SLEEPY:
+            return localMinutesOfDay() < 12 * 60 ? "Zzz... too early" : "Zzz... go home";
+        default:
+            break;
+    }
+    if (untilBreak > 0 && localMinutesOfDay() >= dashboardConfig.breakStartMinutes + 10) {
+        return String(dashboardBreakIsWalk() ? "Walk in " : "Water in ") + String((untilBreak + 59) / 60) + " min";
+    }
+    return faceMoodNow() == face::MOOD_HAPPY ? "Good morning!" : "All good here";
+}
+
 uint32_t dashboardStaticHash(uint8_t pageId) {
     uint32_t hash = kFnvOffset;
     hashCommonPageState(hash, pageId);
@@ -1982,6 +2030,9 @@ uint32_t dashboardStaticHash(uint8_t pageId) {
             hashCString(hash, dashboardData.status.line1);
             hashCString(hash, dashboardData.status.line2);
             break;
+        case DASHBOARD_PAGE_FACE:
+            hashValue(hash, faceMoodNow());
+            break;
         default:
             break;
     }
@@ -2047,6 +2098,9 @@ uint32_t dashboardDynamicHash(uint8_t pageId) {
             hashCString(hash, countdown.c_str());
             break;
         }
+        case DASHBOARD_PAGE_FACE:
+            hashCString(hash, faceCaption().c_str());
+            break;
         default:
             break;
     }
@@ -2080,7 +2134,8 @@ bool pageUsesDynamicRefresh(uint8_t pageId) {
            pageId == DASHBOARD_PAGE_CLOCK ||
            pageId == DASHBOARD_PAGE_FOCUS ||
            pageId == DASHBOARD_PAGE_WORLD ||
-           pageId == DASHBOARD_PAGE_EVENT;
+           pageId == DASHBOARD_PAGE_EVENT ||
+           pageId == DASHBOARD_PAGE_FACE;
 }
 
 // --- per-face dynamic halves -------------------------------------------------
@@ -3819,6 +3874,234 @@ void renderStatusPage() {
     drawBigText(line2, 16, 140, 208, 88, theme.accent, theme.surface);
 }
 
+// Where the face sits. The break screen moves it up to make room for the message.
+constexpr int kFaceLeftEyeX = 72;
+constexpr int kFaceRightEyeX = 168;
+constexpr int kFaceEyeY = 74;
+constexpr int kBreakEyeY = 49;
+constexpr int kFaceMouthGap = 66;  // from the eyes down to the mouth
+constexpr int kFaceHeadBottom = 68;  // from the eyes down to where the legs start
+constexpr uint16_t kFaceTeal = rgb565(64, 232, 214);
+constexpr uint16_t kFaceAmber = rgb565(255, 186, 64);
+constexpr uint16_t kFacePink = rgb565(255, 110, 130);
+constexpr uint16_t kFaceWater = rgb565(40, 150, 255);
+constexpr uint16_t kFaceGreen = rgb565(140, 235, 70);
+
+struct FaceState {
+    face::Mood mood;
+    int eyeY;
+    int shiftX, shiftY;    // where the eyes are now
+    int targetX, targetY;  // where they are heading
+    uint8_t blinkStep;     // 0 = not blinking
+    unsigned long nextBlinkMs;
+    unsigned long nextLookMs;
+    unsigned long lastTickMs;
+    uint8_t legStep;
+    unsigned long nextStepMs;
+};
+
+FaceState faceState = {face::MOOD_CALM, kFaceEyeY, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr uint8_t kBlinkOpen[] = {100, 45, 5, 5, 50};
+
+uint16_t faceColor(face::Mood mood) {
+    switch (mood) {
+        case face::MOOD_THIRSTY:
+            return kFaceAmber;
+        case face::MOOD_RESTLESS:
+            return kFaceGreen;
+        default:
+            return kFaceTeal;
+    }
+}
+
+// Paints one eye with the black around it. Every pixel is written once, so moving or
+// blinking never flickers and no picture has to be kept in memory.
+void drawFaceEye(int centerX, int side) {
+    const uint16_t color = faceColor(faceState.mood);
+    const int open = kBlinkOpen[faceState.blinkStep];
+    tft.startWrite();
+    for (int y = -face::kBoxHalfHeight; y <= face::kBoxHalfHeight; ++y) {
+        int runStart = -face::kBoxHalfWidth;
+        face::Part runPart = face::PART_NONE;
+        for (int x = -face::kBoxHalfWidth; x <= face::kBoxHalfWidth + 1; ++x) {
+            const bool done = x > face::kBoxHalfWidth;
+            face::Part part = done ? face::PART_NONE
+                                   : face::eyePart(x - faceState.shiftX, y - faceState.shiftY,
+                                                   side, faceState.mood, open);
+            if (!done && part == runPart) {
+                continue;
+            }
+            if (x > runStart) {
+                tft.drawFastHLine(centerX + runStart, faceState.eyeY + y, x - runStart,
+                                  runPart == face::PART_EYE     ? color
+                                  : runPart == face::PART_SHINE ? TFT_WHITE
+                                                                : TFT_BLACK);
+            }
+            runStart = x;
+            runPart = part;
+        }
+    }
+    tft.endWrite();
+}
+
+// Two legs under the face, painted the same way as the eyes.
+void drawFaceLegs() {
+    const int top = faceState.eyeY + kFaceHeadBottom;
+    const uint16_t color = faceColor(faceState.mood);
+    tft.startWrite();
+    for (int y = 0; y < face::kLegsHeight; ++y) {
+        int runStart = -face::kLegsHalfWidth;
+        face::Part runPart = face::PART_NONE;
+        for (int x = -face::kLegsHalfWidth; x <= face::kLegsHalfWidth + 1; ++x) {
+            const bool done = x > face::kLegsHalfWidth;
+            face::Part part = done ? face::PART_NONE : face::legPart(x, y, faceState.legStep);
+            if (!done && part == runPart) {
+                continue;
+            }
+            if (x > runStart) {
+                tft.drawFastHLine(120 + runStart, top + y, x - runStart,
+                                  runPart == face::PART_EYE    ? color
+                                  : runPart == face::PART_SHOE ? TFT_WHITE
+                                                               : TFT_BLACK);
+            }
+            runStart = x;
+            runPart = part;
+        }
+    }
+    tft.endWrite();
+}
+
+void drawFaceEyes() {
+    drawFaceEye(kFaceLeftEyeX, -1);
+    drawFaceEye(kFaceRightEyeX, 1);
+}
+
+void drawWaterDrop(int x, int y, int radius, uint16_t color) {
+    tft.fillTriangle(x, y - radius * 2, x - radius + 1, y - radius / 2, x + radius - 1, y - radius / 2, color);
+    tft.fillSmoothCircle(x, y, radius, color, TFT_BLACK);
+    tft.fillCircle(x - radius / 3, y + radius / 4, max(1, radius / 4), TFT_WHITE);
+}
+
+// Draws the whole face on a black screen. Only the eyes are repainted after that.
+void drawFace(face::Mood mood, int eyeY) {
+    faceState.mood = mood;
+    faceState.eyeY = eyeY;
+    faceState.shiftX = faceState.shiftY = 0;
+    faceState.targetX = faceState.targetY = 0;
+    faceState.blinkStep = 0;
+    faceState.nextBlinkMs = millis() + 1800;
+    faceState.nextLookMs = millis() + 1200;
+
+    const uint16_t color = faceColor(mood);
+    const int mouthY = eyeY + kFaceMouthGap;
+    drawFaceEyes();
+    switch (mood) {
+        case face::MOOD_HAPPY:
+            // drawSmoothArc measures angles clockwise from the bottom.
+            tft.fillCircle(120, mouthY - 10, 20, color);
+            tft.fillRect(98, mouthY - 32, 45, 22, TFT_BLACK);
+            tft.fillEllipse(120, mouthY + 4, 10, 5, kFacePink);
+            tft.fillEllipse(24, mouthY - 14, 13, 7, kFacePink);
+            tft.fillEllipse(216, mouthY - 14, 13, 7, kFacePink);
+            break;
+        case face::MOOD_THIRSTY:
+            tft.fillRoundRect(100, mouthY - 9, 40, 9, 4, color);
+            tft.fillRoundRect(112, mouthY - 3, 18, 17, 8, kFacePink);
+            drawWaterDrop(224, eyeY - 14, 9, kFaceWater);
+            break;
+        case face::MOOD_RESTLESS:
+            // A head around the face, so that the legs have something to carry.
+            tft.fillRoundRect(16, eyeY - 48, 208, kFaceHeadBottom + 48, 22, color);
+            tft.fillRoundRect(21, eyeY - 43, 198, kFaceHeadBottom + 38, 17, TFT_BLACK);
+            drawFaceEyes();
+            tft.drawSmoothArc(120, eyeY + 40, 18, 13, 305, 55, color, TFT_BLACK, true);
+            drawFaceLegs();
+            break;
+        case face::MOOD_SLEEPY:
+            tft.fillRoundRect(108, mouthY - 14, 24, 8, 4, color);
+            drawBoldText("z", 200, eyeY - 53, 20, MC_DATUM, 2, TFT_WHITE, TFT_BLACK);
+            drawBoldText("Z", 220, eyeY - 57, 24, MC_DATUM, 1, TFT_WHITE, TFT_BLACK);
+            break;
+        default:
+            tft.drawSmoothArc(120, mouthY - 24, 24, 17, 305, 55, color, TFT_BLACK, true);
+            break;
+    }
+}
+
+void updateFaceCaption() {
+    tft.fillRect(8, 184, 224, 40, TFT_BLACK);
+    drawBigText(faceCaption(), 8, 192, 224, 24, TFT_WHITE, TFT_BLACK, 3);
+}
+
+void renderFacePage() {
+    tft.fillScreen(TFT_BLACK);
+    drawFace(faceMoodNow(), kFaceEyeY);
+    updateFaceCaption();
+}
+
+// Shown in turn, so the same line does not come twice in a day.
+const char kWaterMessages[][32] PROGMEM = {
+    "Drink water, human!",
+    "Coffee is not water. Nice try.",
+    "Even plants get watered.",
+    "Bugs can wait. Drink up!",
+    "System too hot. Add water.",
+    "Refill the human, please.",
+    "Your kidneys sent me.",
+    "Your bottle misses you.",
+    "Error 404: no water.",
+};
+constexpr size_t kWaterMessageCount = sizeof(kWaterMessages) / sizeof(kWaterMessages[0]);
+
+const char kWalkMessages[][32] PROGMEM = {
+    "Get up and walk!",
+    "Your chair needs a break too.",
+    "Legs still work? Prove it.",
+    "Your back called. It is upset.",
+    "Take the stairs. Be a hero.",
+    "Loading legs... stand up.",
+    "Stretch like a cat.",
+    "Go say hi to someone.",
+};
+constexpr size_t kWalkMessageCount = sizeof(kWalkMessages) / sizeof(kWalkMessages[0]);
+
+bool breakScreenVisible() {
+    return !displayState.apMode && !displayState.showImage && dashboardBreakSecondsLeft() > 0;
+}
+
+void updateBreakDynamicArea(int32_t secondsLeft) {
+    const uint16_t barColor = dashboardBreakIsWalk() ? kFaceGreen : kFaceWater;
+    const int barX = 12;
+    const int barWidth = 140;
+    const int32_t total = max(static_cast<int32_t>(dashboardConfig.breakLengthMinutes) * 60, secondsLeft);
+    const int filled = static_cast<int>(barWidth * (total - secondsLeft) / total);
+    // A glass that fills up as the break goes on.
+    tft.drawRoundRect(barX - 2, 208, barWidth + 4, 20, 8, barColor);
+    if (filled >= 12) {
+        tft.fillRoundRect(barX, 210, filled, 16, 6, barColor);
+    }
+    tft.fillRect(160, 206, 76, 24, TFT_BLACK);
+    drawBoldText(formatDuration(secondsLeft), 226, 218, 66, MR_DATUM, 3, TFT_WHITE, TFT_BLACK);
+}
+
+void renderBreakScreen(int32_t secondsLeft) {
+    const bool goodbye = secondsLeft <= kBreakGoodbyeSeconds;
+    const bool walk = dashboardBreakIsWalk();
+    const uint32_t number = dashboardBreakNumber();
+    String message;
+    if (goodbye) {
+        message = walk ? "Nice walk! Back to it." : "Good human! Back to it.";
+    } else {
+        message = walk ? FPSTR(kWalkMessages[number % kWalkMessageCount])
+                       : FPSTR(kWaterMessages[number % kWaterMessageCount]);
+    }
+    tft.fillScreen(TFT_BLACK);
+    drawFace(goodbye ? face::MOOD_HAPPY : walk ? face::MOOD_RESTLESS : face::MOOD_THIRSTY, kBreakEyeY);
+    drawBigText(message,
+                8, 153, 224, 40, TFT_WHITE, TFT_BLACK, 3);
+    updateBreakDynamicArea(secondsLeft);
+}
+
 void renderDashboardPage() {
     if (!dashboardPageAvailable(displayState.currentPage)) {
         displayState.currentPage = firstAvailableDashboardPage();
@@ -3855,6 +4138,9 @@ void renderDashboardPage() {
         case DASHBOARD_PAGE_STATUS:
             renderStatusPage();
             break;
+        case DASHBOARD_PAGE_FACE:
+            renderFacePage();
+            break;
         default:
             renderClockPage();
             break;
@@ -3877,6 +4163,9 @@ void updateDashboardDynamicArea(uint8_t pageId) {
             break;
         case DASHBOARD_PAGE_EVENT:
             updateEventDynamicArea();
+            break;
+        case DASHBOARD_PAGE_FACE:
+            updateFaceCaption();
             break;
         default:
             break;
@@ -3922,7 +4211,7 @@ void renderDashboardPageCached() {
 // Runs straight from loop(): the equaliser needs ~12 fps and the page tick gives 2.
 void displaySpotifyEqualizerTick() {
     if (displayState.currentPage != DASHBOARD_PAGE_SPOTIFY ||
-        displayState.showImage || displayState.apMode) {
+        displayState.showImage || displayState.apMode || breakScreenVisible()) {
         return;
     }
     const bool isText = dashboardConfig.spotifyFace == DASHBOARD_SPOTIFY_FACE_TEXT;
@@ -3990,6 +4279,88 @@ void animateBacklightRamp(int fromBrightness,
             delay(stepDelayMs);
             yield();
         }
+    }
+}
+
+// Three quick flashes when a break starts. There is no speaker, so this is the alarm.
+constexpr uint8_t kBreakFlashSteps = 6;
+uint8_t breakFlashStep = kBreakFlashSteps;
+int breakFlashBrightness = 0;
+unsigned long breakFlashMs = 0;
+
+void startBreakFlash() {
+    if (breakFlashStep >= kBreakFlashSteps) {
+        breakFlashBrightness = appliedBrightness;
+    }
+    breakFlashStep = 0;
+    breakFlashMs = millis();
+}
+
+void tickBreakFlash() {
+    if (breakFlashStep >= kBreakFlashSteps || millis() - breakFlashMs < 180) {
+        return;
+    }
+    breakFlashMs = millis();
+    ++breakFlashStep;
+    if (breakFlashStep >= kBreakFlashSteps) {
+        setBacklightLevel(breakFlashBrightness, false);
+    } else {
+        setBacklightLevel(breakFlashStep % 2 == 1 ? 100 : 12, false);
+    }
+}
+
+void displayFaceTick() {
+    tickBreakFlash();
+
+    const bool onBreak = renderCache.mode == DISPLAY_MODE_BREAK;
+    const bool onFacePage = renderCache.mode == DISPLAY_MODE_DASHBOARD &&
+                            renderCache.page == DASHBOARD_PAGE_FACE;
+    if (!renderCache.valid || (!onBreak && !onFacePage) || displayState.showImage ||
+        displayState.apMode || millis() - faceState.lastTickMs < 60) {
+        return;
+    }
+    const unsigned long now = millis();
+    faceState.lastTickMs = now;
+    bool moved = false;
+
+    if (static_cast<long>(now - faceState.nextLookMs) >= 0) {
+        // Mostly look somewhere new, sometimes straight ahead again.
+        const bool ahead = random(3) == 0 || faceState.mood == face::MOOD_SLEEPY;
+        faceState.targetX = ahead ? 0 : random(-face::kMaxShift, face::kMaxShift + 1);
+        faceState.targetY = faceState.mood == face::MOOD_SLEEPY ? (faceState.shiftY > 0 ? 0 : 3)
+                            : ahead                             ? 0
+                                                                : random(-face::kMaxShiftY, face::kMaxShiftY + 1);
+        faceState.nextLookMs = now + random(1200, 3200);
+    }
+    if (faceState.shiftX != faceState.targetX) {
+        faceState.shiftX += faceState.targetX > faceState.shiftX ? 1 : -1;
+        moved = true;
+    }
+    if (faceState.shiftY != faceState.targetY) {
+        faceState.shiftY += faceState.targetY > faceState.shiftY ? 1 : -1;
+        moved = true;
+    }
+
+    const bool canBlink = faceState.mood != face::MOOD_HAPPY && faceState.mood != face::MOOD_SLEEPY;
+    if (canBlink && faceState.blinkStep == 0 && static_cast<long>(now - faceState.nextBlinkMs) >= 0) {
+        faceState.blinkStep = 1;
+        moved = true;
+    } else if (faceState.blinkStep > 0) {
+        faceState.blinkStep = (faceState.blinkStep + 1) % sizeof(kBlinkOpen);
+        if (faceState.blinkStep == 0) {
+            faceState.nextBlinkMs = now + random(2200, 5500);
+        }
+        moved = true;
+    }
+
+    if (moved) {
+        drawFaceEyes();
+    }
+
+    if (faceState.mood == face::MOOD_RESTLESS && static_cast<long>(now - faceState.nextStepMs) >= 0) {
+        faceState.legStep = (faceState.legStep + 1) % face::kLegSteps;
+        faceState.nextStepMs = now + 180;
+        drawFaceLegs();
     }
 }
 
@@ -4139,6 +4510,29 @@ void displayUpdate() {
         renderCache.theme = themeId;
         renderCache.staticHash = currentHash;
         renderCache.dynamicHash = 0;
+        renderCache.imagePath[0] = '\0';
+        return;
+    }
+
+    if (breakScreenVisible()) {
+        int32_t secondsLeft = dashboardBreakSecondsLeft();
+        // Redraw everything only at the start and when the goodbye message takes over.
+        uint32_t phase = (secondsLeft <= kBreakGoodbyeSeconds ? 1 : 0) + (dashboardBreakIsWalk() ? 2 : 0);
+        const bool alreadyOn = renderCache.valid && renderCache.mode == DISPLAY_MODE_BREAK;
+        if (!alreadyOn || renderCache.staticHash != phase) {
+            renderBreakScreen(secondsLeft);
+            if (!alreadyOn) {
+                startBreakFlash();
+            }
+        } else if (renderCache.dynamicHash != static_cast<uint32_t>(secondsLeft)) {
+            updateBreakDynamicArea(secondsLeft);
+        }
+        renderCache.valid = true;
+        renderCache.mode = DISPLAY_MODE_BREAK;
+        renderCache.page = 0;
+        renderCache.theme = activeThemeIdValue();
+        renderCache.staticHash = phase;
+        renderCache.dynamicHash = static_cast<uint32_t>(secondsLeft);
         renderCache.imagePath[0] = '\0';
         return;
     }
@@ -4338,6 +4732,10 @@ bool displaySetPage(uint8_t page, bool smoothTransition) {
     if (displayState.apMode) {
         logPrint(F("Page change ignored in AP mode"));
         return false;
+    }
+
+    if (breakScreenVisible()) {
+        return false;  // pages wait until the break is over
     }
 
     // Same gate as the renderer: an enabled page with nothing to draw would be evicted within 1 s anyway.

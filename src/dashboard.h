@@ -22,6 +22,7 @@ enum DashboardPageId : uint8_t {
     DASHBOARD_PAGE_EVENT,
     DASHBOARD_PAGE_QUOTE,
     DASHBOARD_PAGE_STATUS,
+    DASHBOARD_PAGE_FACE,    // the companion face with moods
     DASHBOARD_PAGE_COUNT
 };
 
@@ -136,6 +137,13 @@ struct DashboardConfig {
     uint8_t spotifyFace;       // DashboardSpotifyFaceId - which player layout to draw
     uint16_t photoIntervalSec; // seconds each photo is held in the slideshow
     bool photoShuffle;         // pick the next photo at random instead of in order
+    bool breakEnabled;            // repeating water and break reminder
+    uint16_t breakEveryMinutes;   // time between two breaks
+    uint16_t breakLengthMinutes;  // how long each break stays on screen
+    uint16_t breakStartMinutes;   // working hours, local minutes past midnight
+    uint16_t breakEndMinutes;
+    bool breakWeekdaysOnly;
+    bool breakWalk;               // every second break is for walking instead of water
     bool enabledPages[DASHBOARD_PAGE_COUNT];
 };
 
@@ -176,6 +184,16 @@ const char* dashboardPageName(uint8_t pageId);
 uint32_t dashboardCurrentEpoch();
 int32_t dashboardFocusRemainingSeconds();
 int32_t dashboardEventRemainingSeconds();
+// Seconds left in the break that is on now, 0 when there is none.
+int32_t dashboardBreakSecondsLeft();
+// Seconds until the next break today, -1 when there is none left.
+int32_t dashboardNextBreakSeconds();
+// Counts up with every break, so each one can show a different message.
+uint32_t dashboardBreakNumber();
+// True when the break on screen, or the next one, is for walking.
+bool dashboardBreakIsWalk();
+void dashboardStartBreak(uint32_t seconds, bool walk);
+void dashboardStopBreak();
 bool dashboardNightModeActive();
 int dashboardEffectiveBrightness(int dayBrightness);
 

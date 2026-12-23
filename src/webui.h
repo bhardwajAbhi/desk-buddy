@@ -1192,6 +1192,7 @@ input[type="submit"]:disabled,
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageEvent"><span>Event</span></label>
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageQuote"><span>Quote</span></label>
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageStatus"><span>Status</span></label>
+                        <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageFace"><span>Face</span></label>
                     </div>
                     <div class="field" style="margin-top: 14px;">
                         <label for="showNowPage">Show now</label>
@@ -1257,6 +1258,32 @@ input[type="submit"]:disabled,
                                 <input data-live type="text" id="customTextHex" placeholder="#F0F7FF" maxlength="7" spellcheck="false">
                             </div>
                         </div>
+                    </div>
+                </section>
+
+                <section class="display-section">
+                    <div class="display-section-header">
+                        <div>
+                            <h3 class="display-section-title">Water and walk reminder</h3>
+                            <p class="display-section-copy">Fills the screen when it is time to drink water or walk, then starts again by itself.</p>
+                        </div>
+                    </div>
+
+                    <div class="toggle-grid">
+                        <label class="toggle"><span>Remind me</span><input data-live type="checkbox" id="breakEnabled"></label>
+                        <label class="toggle"><span>Monday to Friday only</span><input data-live type="checkbox" id="breakWeekdays"></label>
+                        <label class="toggle"><span>Walk every second break</span><input data-live type="checkbox" id="breakWalk"></label>
+                    </div>
+                    <div class="grid two">
+                        <div class="field"><label for="breakEvery">Every (minutes)</label><input data-live type="number" id="breakEvery" min="5" max="240"></div>
+                        <div class="field"><label for="breakLength">Break length (minutes)</label><input data-live type="number" id="breakLength" min="1" max="30"></div>
+                        <div class="field"><label for="breakStart">From</label><input data-live type="time" id="breakStart" step="60"></div>
+                        <div class="field"><label for="breakEnd">Until</label><input data-live type="time" id="breakEnd" step="60"></div>
+                    </div>
+                    <div class="button-row" style="margin-top: 14px;">
+                        <button type="button" class="ghost" onclick="controlBreak('kind=water')">Water break now</button>
+                        <button type="button" class="ghost" onclick="controlBreak('kind=walk')">Walk break now</button>
+                        <button type="button" class="ghost" onclick="controlBreak('action=stop')">End this break</button>
                     </div>
                 </section>
 
@@ -1986,9 +2013,9 @@ const timezoneOptions = [
 ];
 
 const themeLabels = [
-    { value: 0, label: "Aurora", tones: ["#080F1D", "#122035", "#58DAC1"] },
-    { value: 1, label: "Sunset", tones: ["#200C16", "#3A1727", "#FFA456"] },
-    { value: 2, label: "Terminal", tones: ["#060E08", "#0C1D10", "#69FF6F"] }
+    { value: 0, label: "Aurora", tones: ["#000000", "#103070", "#6FD3C7"] },
+    { value: 1, label: "Sunset", tones: ["#000000", "#702C10", "#FFB74D"] },
+    { value: 2, label: "Terminal", tones: ["#000000", "#0C502C", "#A5E6AE"] }
 ];
 
 const defaultCustomTheme = {
@@ -2019,7 +2046,8 @@ const dashboardPageControls = [
     { key: "world", id: "pageWorld", index: 6 },
     { key: "event", id: "pageEvent", index: 7 },
     { key: "quote", id: "pageQuote", index: 8 },
-    { key: "status", id: "pageStatus", index: 9 }
+    { key: "status", id: "pageStatus", index: 9 },
+    { key: "face", id: "pageFace", index: 10 }
 ];
 
 let hydrating = false;
@@ -2661,6 +2689,15 @@ function applyDashboardState(dashboardState) {
     setThemeColorControl("text", customTheme.text || defaultCustomTheme.text);
     updateCustomThemeUI();
 
+    const breakReminder = config.breakReminder || {};
+    setChecked("breakEnabled", breakReminder.enabled);
+    setChecked("breakWeekdays", breakReminder.weekdaysOnly);
+    setChecked("breakWalk", breakReminder.walk);
+    setValue("breakEvery", breakReminder.everyMinutes ?? 45);
+    setValue("breakLength", breakReminder.lengthMinutes ?? 5);
+    setValue("breakStart", formatMinutesOfDay(breakReminder.startMinutes ?? (9 * 60)));
+    setValue("breakEnd", formatMinutesOfDay(breakReminder.endMinutes ?? (17 * 60)));
+
     const nightMode = config.nightMode || {};
     setChecked("nightModeEnabled", nightMode.enabled);
     setValue("nightStart", formatMinutesOfDay(nightMode.startMinutes ?? (22 * 60)));
@@ -2960,6 +2997,15 @@ function buildConfigPayload() {
         customThemeEnabled: document.getElementById("customThemeEnabled").checked,
         customTheme,
         nightMode,
+        breakReminder: {
+            enabled: document.getElementById("breakEnabled").checked,
+            weekdaysOnly: document.getElementById("breakWeekdays").checked,
+            walk: document.getElementById("breakWalk").checked,
+            everyMinutes: readInt("breakEvery", 45),
+            lengthMinutes: readInt("breakLength", 5),
+            startMinutes: parseTimeOfDay(document.getElementById("breakStart").value, 9 * 60),
+            endMinutes: parseTimeOfDay(document.getElementById("breakEnd").value, 17 * 60)
+        },
         pages: readEnabledPages(),
         rotationEnabled: document.getElementById("rotationEnabled").checked,
         rotationIntervalSec: readInt("rotationInterval", 10),
@@ -3582,6 +3628,21 @@ function displayImage() {
         .catch((error) => {
             console.error(error);
             setSyncState("Image failed", "error");
+        });
+}
+
+function controlBreak(query) {
+    flushLiveSync()
+        .then(() => request(`/break?${query}`, { method: "POST" }))
+        .then((response) => {
+            if (!response.ok) {
+                throw new Error("Break not changed");
+            }
+            setSyncState(query === "action=stop" ? "Break ended" : "Break started", "live");
+        })
+        .catch((error) => {
+            console.error(error);
+            setSyncState("Break failed", "error");
         });
 }
 

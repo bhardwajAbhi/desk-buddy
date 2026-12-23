@@ -42,6 +42,8 @@ void displayBlankScreen();
 // Drives the face-2 equaliser animation. Called from loop() rather than the 500 ms page
 // tick, which would render it as a slideshow.
 void displaySpotifyEqualizerTick();
+// Moves the companion's eyes and flashes the screen when a break starts. Call from loop().
+void displayFaceTick();
 
 // Preferred way to change currentPage (render fallbacks and config-save handlers still assign it directly).
 // Refuses (false) in AP mode, while a temporary message is up, or if the page is not enabled/has no content.
