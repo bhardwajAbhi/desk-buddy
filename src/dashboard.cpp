@@ -347,6 +347,7 @@ bool configEquals(const DashboardConfig &left, const DashboardConfig &right) {
         left.spotifyFace != right.spotifyFace ||
         left.photoIntervalSec != right.photoIntervalSec ||
         left.photoShuffle != right.photoShuffle ||
+        left.stayOnBuddy != right.stayOnBuddy ||
         left.breakEnabled != right.breakEnabled ||
         left.breakEveryMinutes != right.breakEveryMinutes ||
         left.breakLengthMinutes != right.breakLengthMinutes ||
@@ -418,6 +419,7 @@ void fillConfigJson(JsonObject root) {
     root["spotifyFace"] = dashboardConfig.spotifyFace;
     root["photoIntervalSec"] = dashboardConfig.photoIntervalSec;
     root["photoShuffle"] = dashboardConfig.photoShuffle;
+    root["stayOnBuddy"] = dashboardConfig.stayOnBuddy;
 
     JsonObject customTheme = root["customTheme"].to<JsonObject>();
     customTheme["background"] = dashboardConfig.customBackground;
@@ -669,6 +671,9 @@ void applyConfigObject(JsonObjectConst root) {
     }
     if (!root["photoShuffle"].isNull()) {
         dashboardConfig.photoShuffle = root["photoShuffle"].as<bool>();
+    }
+    if (!root["stayOnBuddy"].isNull()) {
+        dashboardConfig.stayOnBuddy = root["stayOnBuddy"].as<bool>();
     }
     JsonObjectConst clockColors = root["clockColors"];
     if (!clockColors.isNull()) {

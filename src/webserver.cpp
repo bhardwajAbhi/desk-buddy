@@ -10,6 +10,7 @@
 #include "settings.h"
 #include "webui_gz.h"
 #include <ArduinoJson.h>
+#include "buddy.h"
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <LittleFS.h>
@@ -1217,6 +1218,16 @@ void handleBreakLinesSave() {
     sendTextResponse(200, "OK");
 }
 
+// POST /buddy shows Buddy's next scene, going through all of them in order.
+void handleBuddy() {
+    if (displayState.currentPage != DASHBOARD_PAGE_FACE && !displaySetPage(DASHBOARD_PAGE_FACE)) {
+        sendTextResponse(409, "Buddy is off or busy");
+        return;
+    }
+    buddyShowNext();
+    sendTextResponse(200, "OK");
+}
+
 void handleReconfigureWiFi() {
     if (webserverHasPendingNetworkAction()) {
         sendTextResponse(409, "Another network task is already running");
@@ -1356,6 +1367,7 @@ void webserverInit() {
     registerProtectedRoute("/connect", HTTP_POST, handleWiFiConnect);
     registerProtectedRoute("/page", HTTP_POST, handlePage);
     registerProtectedRoute("/break", HTTP_POST, handleBreak);
+    registerProtectedRoute("/buddy", HTTP_POST, handleBuddy);
     registerProtectedRoute("/break.json", HTTP_GET, handleBreakJson);
     registerProtectedRoute("/break/lines", HTTP_POST, handleBreakLinesSave);
     registerProtectedRoute("/image/show", HTTP_POST, handleImageShow);

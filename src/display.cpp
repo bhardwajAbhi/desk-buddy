@@ -1,6 +1,7 @@
 #include "display.h"
 
 #include "auth.h"
+#include "buddy.h"
 #include "config.h"
 #include "face.h"
 #include "feeds.h"
@@ -1926,43 +1927,6 @@ void hashCommonPageState(uint32_t &hash, uint8_t pageId) {
 
 // --- the companion face --------------------------------------------------------
 constexpr int32_t kBreakGoodbyeSeconds = 30;   // the face cheers up at the end of a break
-constexpr int32_t kThirstySoonSeconds = 5 * 60;
-
-face::Mood faceMoodNow() {
-    if (!hasTimeSync()) {
-        return face::MOOD_CALM;
-    }
-    int32_t untilBreak = dashboardNextBreakSeconds();
-    if (untilBreak >= 0 && untilBreak <= kThirstySoonSeconds) {
-        return dashboardBreakIsWalk() ? face::MOOD_RESTLESS : face::MOOD_THIRSTY;
-    }
-    int hour = localMinutesOfDay() / 60;
-    if (dashboardNightModeActive() || hour < 6 || hour >= 22) {
-        return face::MOOD_SLEEPY;
-    }
-    return hour < 11 ? face::MOOD_HAPPY : face::MOOD_CALM;
-}
-
-String faceCaption() {
-    if (!hasTimeSync()) {
-        return "Hello!";
-    }
-    int32_t untilBreak = dashboardNextBreakSeconds();
-    switch (faceMoodNow()) {
-        case face::MOOD_THIRSTY:
-            return "Getting thirsty...";
-        case face::MOOD_RESTLESS:
-            return "Legs want a walk...";
-        case face::MOOD_SLEEPY:
-            return localMinutesOfDay() < 12 * 60 ? "Zzz... too early" : "Zzz... go home";
-        default:
-            break;
-    }
-    if (untilBreak > 0 && localMinutesOfDay() >= dashboardConfig.breakStartMinutes + 10) {
-        return String(dashboardBreakIsWalk() ? "Walk in " : "Water in ") + String((untilBreak + 59) / 60) + " min";
-    }
-    return faceMoodNow() == face::MOOD_HAPPY ? "Good morning!" : "All good here";
-}
 
 uint32_t dashboardStaticHash(uint8_t pageId) {
     uint32_t hash = kFnvOffset;
@@ -2032,9 +1996,6 @@ uint32_t dashboardStaticHash(uint8_t pageId) {
             hashCString(hash, dashboardData.status.line1);
             hashCString(hash, dashboardData.status.line2);
             break;
-        case DASHBOARD_PAGE_FACE:
-            hashValue(hash, faceMoodNow());
-            break;
         default:
             break;
     }
@@ -2100,9 +2061,6 @@ uint32_t dashboardDynamicHash(uint8_t pageId) {
             hashCString(hash, countdown.c_str());
             break;
         }
-        case DASHBOARD_PAGE_FACE:
-            hashCString(hash, faceCaption().c_str());
-            break;
         default:
             break;
     }
@@ -2136,8 +2094,7 @@ bool pageUsesDynamicRefresh(uint8_t pageId) {
            pageId == DASHBOARD_PAGE_CLOCK ||
            pageId == DASHBOARD_PAGE_FOCUS ||
            pageId == DASHBOARD_PAGE_WORLD ||
-           pageId == DASHBOARD_PAGE_EVENT ||
-           pageId == DASHBOARD_PAGE_FACE;
+           pageId == DASHBOARD_PAGE_EVENT;
 }
 
 // --- per-face dynamic halves -------------------------------------------------
@@ -4030,15 +3987,40 @@ void drawFace(face::Mood mood, int eyeY) {
     }
 }
 
-void updateFaceCaption() {
-    tft.fillRect(8, 184, 224, 40, TFT_BLACK);
-    drawBigText(faceCaption(), 8, 192, 224, 24, TFT_WHITE, TFT_BLACK, 3);
+// What Buddy knows about the moment, so that its scenes make sense.
+BuddyContext buddyContext() {
+    BuddyContext context = {};
+    context.timeKnown = hasTimeSync();
+    if (context.timeKnown) {
+        time_t now = time(nullptr);
+        tm local;
+        localtime_r(&now, &local);
+        context.minutes = local.tm_hour * 60 + local.tm_min;
+        context.weekday = local.tm_wday;
+        context.day = local.tm_mday;
+        context.month = local.tm_mon + 1;
+    }
+    context.night = dashboardNightModeActive();
+    if (hasWeatherContent()) {
+        const WeatherData *weather = effectiveWeatherData();
+        const int code = weather->weatherCode;
+        context.raining = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+        const int celsius = feedsWeatherUsesFahrenheit() ? (weather->temperature - 32) * 5 / 9
+                                                         : weather->temperature;
+        context.hot = celsius >= 35;
+        context.cold = celsius <= 12;
+    }
+    context.focusing = dashboardData.focus.running && !dashboardData.focus.breakMode &&
+                       dashboardFocusRemainingSeconds() > 0;
+    const bool eventSet = dashboardData.event.title[0] != '\0' && dashboardData.event.updatedAtEpoch != 0;
+    const int32_t eventSeconds = eventSet ? dashboardEventRemainingSeconds() : 0;
+    context.eventDays = eventSeconds > 0 ? eventSeconds / 86400 : -1;
+    context.eventTitle = dashboardData.event.title;
+    return context;
 }
 
 void renderFacePage() {
-    tft.fillScreen(TFT_BLACK);
-    drawFace(faceMoodNow(), kFaceEyeY);
-    updateFaceCaption();
+    buddyOpen(buddyContext());
 }
 
 // Shown in turn, so the same line does not come twice in a day.
@@ -4081,6 +4063,7 @@ bool takeoverVisible() {
 }
 
 void renderFocusDoneScreen() {
+    buddyClose();
     tft.fillScreen(TFT_BLACK);
     drawFace(face::MOOD_HAPPY, kFaceEyeY - 10);
     drawBigText(dashboardData.focus.breakMode ? "Break over. Back to it." : "Done! Well focused.",
@@ -4106,6 +4089,7 @@ void updateBreakDynamicArea(int32_t secondsLeft) {
 }
 
 void renderBreakScreen(int32_t secondsLeft) {
+    buddyClose();
     const bool goodbye = secondsLeft <= kBreakGoodbyeSeconds;
     const bool walk = dashboardBreakIsWalk();
     const uint32_t number = dashboardBreakNumber();
@@ -4127,6 +4111,9 @@ void renderBreakScreen(int32_t secondsLeft) {
 }
 
 void renderDashboardPage() {
+    if (displayState.currentPage != DASHBOARD_PAGE_FACE) {
+        buddyClose();
+    }
     if (!dashboardPageAvailable(displayState.currentPage)) {
         displayState.currentPage = firstAvailableDashboardPage();
     }
@@ -4188,15 +4175,15 @@ void updateDashboardDynamicArea(uint8_t pageId) {
         case DASHBOARD_PAGE_EVENT:
             updateEventDynamicArea();
             break;
-        case DASHBOARD_PAGE_FACE:
-            updateFaceCaption();
-            break;
         default:
             break;
     }
 }
 
 void renderDashboardPageCached() {
+    if (dashboardConfig.stayOnBuddy && dashboardPageAvailable(DASHBOARD_PAGE_FACE)) {
+        displayState.currentPage = DASHBOARD_PAGE_FACE;
+    }
     if (!dashboardPageAvailable(displayState.currentPage)) {
         displayState.currentPage = firstAvailableDashboardPage();
     }
@@ -4341,9 +4328,21 @@ void displayFaceTick() {
 
     const bool onBreak = renderCache.mode == DISPLAY_MODE_BREAK ||
                          renderCache.mode == DISPLAY_MODE_FOCUS_DONE;
-    const bool onFacePage = renderCache.mode == DISPLAY_MODE_DASHBOARD &&
-                            renderCache.page == DASHBOARD_PAGE_FACE;
-    if (!renderCache.valid || (!onBreak && !onFacePage) || displayState.showImage ||
+    const bool onBuddyPage = renderCache.valid && renderCache.mode == DISPLAY_MODE_DASHBOARD &&
+                             renderCache.page == DASHBOARD_PAGE_FACE &&
+                             !displayState.showImage && !displayState.apMode;
+    if (onBuddyPage) {
+        static unsigned long lastRetryMs = 0;
+        if (!buddyIsOpen() && millis() - lastRetryMs > 5000) {
+            lastRetryMs = millis();
+            buddyOpen(buddyContext());  // there was too little memory before
+        }
+        buddyTick(buddyContext());
+        return;
+    }
+    buddyClose();
+
+    if (!renderCache.valid || !onBreak || displayState.showImage ||
         displayState.apMode || millis() - faceState.lastTickMs < 60) {
         return;
     }
@@ -4780,6 +4779,11 @@ bool displaySetPage(uint8_t page, bool smoothTransition) {
 
     if (takeoverVisible()) {
         return false;  // pages wait until the break is over
+    }
+
+    if (dashboardConfig.stayOnBuddy && dashboardPageAvailable(DASHBOARD_PAGE_FACE) &&
+        page != DASHBOARD_PAGE_FACE) {
+        return false;
     }
 
     // Same gate as the renderer: an enabled page with nothing to draw would be evicted within 1 s anyway.

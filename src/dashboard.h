@@ -22,7 +22,7 @@ enum DashboardPageId : uint8_t {
     DASHBOARD_PAGE_EVENT,
     DASHBOARD_PAGE_QUOTE,
     DASHBOARD_PAGE_STATUS,
-    DASHBOARD_PAGE_FACE,    // the companion face with moods
+    DASHBOARD_PAGE_FACE,    // Buddy, the animated face
     DASHBOARD_PAGE_COUNT
 };
 
@@ -138,6 +138,7 @@ struct DashboardConfig {
     uint8_t spotifyFace;       // DashboardSpotifyFaceId - which player layout to draw
     uint16_t photoIntervalSec; // seconds each photo is held in the slideshow
     bool photoShuffle;         // pick the next photo at random instead of in order
+    bool stayOnBuddy;             // keep the Buddy page up instead of rotating
     bool breakEnabled;            // repeating water and break reminder
     uint16_t breakEveryMinutes;   // time between two breaks
     uint16_t breakLengthMinutes;  // how long each break stays on screen

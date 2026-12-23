@@ -1192,7 +1192,7 @@ input[type="submit"]:disabled,
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageEvent"><span>Event</span></label>
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageQuote"><span>Quote</span></label>
                         <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageStatus"><span>Status</span></label>
-                        <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageFace"><span>Face</span></label>
+                        <label class="chip-toggle"><input data-live data-page-toggle type="checkbox" id="pageFace"><span>Buddy</span></label>
                     </div>
                     <div class="field" style="margin-top: 14px;">
                         <label for="showNowPage">Show now</label>
@@ -1739,6 +1739,20 @@ input[type="submit"]:disabled,
             <button type="button" class="ghost danger" onclick="resetDashboardDefaults()">Reset widgets</button>
         </div>
         <div class="content-grid">
+            <section class="panel" id="buddyCard">
+                <div class="panel-header">
+                    <h2 class="panel-title">Buddy</h2>
+                </div>
+                <small>The clock's own face. It feels things, tells jokes and shares facts, chosen to suit the moment.</small>
+                <div class="toggle-grid" style="margin-top: 12px;">
+                    <label class="toggle"><span>Stay on this screen</span><input data-live type="checkbox" id="stayOnBuddy"></label>
+                </div>
+                <small>The other pages wait until you turn this off. Reminders still appear.</small>
+                <div class="button-row" style="margin-top: 14px;">
+                    <button type="button" class="ghost" onclick="nextBuddy()">Show another face</button>
+                </div>
+            </section>
+
             <section class="panel" id="remindersCard">
                 <div class="panel-header">
                     <h2 class="panel-title">Reminders</h2>
@@ -2738,6 +2752,7 @@ function applyDashboardState(dashboardState) {
     document.getElementById("spotifyFace").value = String(config.spotifyFace ?? 0);
     setValue("photoInterval", config.photoIntervalSec ?? 15);
     setChecked("photoShuffle", config.photoShuffle);
+    setChecked("stayOnBuddy", config.stayOnBuddy);
     applyEnabledPages(config.pages || {});
 
     const focus = data.focus || {};
@@ -3032,6 +3047,7 @@ function buildConfigPayload() {
         spotifyFace: readInt("spotifyFace", 0),
         photoIntervalSec: readInt("photoInterval", 15),
         photoShuffle: document.getElementById("photoShuffle").checked,
+        stayOnBuddy: document.getElementById("stayOnBuddy").checked,
         clockColors: {
             hour: readClockColor("clockHour", "#8AB4F8"),
             minute: readClockColor("clockMinute", "#F9AB72"),
@@ -3648,6 +3664,21 @@ function displayImage() {
         .catch((error) => {
             console.error(error);
             setSyncState("Image failed", "error");
+        });
+}
+
+function nextBuddy() {
+    flushLiveSync()
+        .then(() => request("/buddy", { method: "POST" }))
+        .then((response) => {
+            if (!response.ok) {
+                throw new Error("Buddy is off or busy");
+            }
+            setSyncState("Shown", "live");
+        })
+        .catch((error) => {
+            console.error(error);
+            setSyncState("Buddy is off or busy", "error");
         });
 }
 
