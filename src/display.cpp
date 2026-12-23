@@ -1928,6 +1928,10 @@ void hashCommonPageState(uint32_t &hash, uint8_t pageId) {
 // --- the companion face --------------------------------------------------------
 constexpr int32_t kBreakGoodbyeSeconds = 30;   // the face cheers up at the end of a break
 
+bool showsMovingClock() {
+    return dashboardClockFace() >= DASHBOARD_CLOCK_FACE_MOVING;
+}
+
 uint32_t dashboardStaticHash(uint8_t pageId) {
     uint32_t hash = kFnvOffset;
     hashCommonPageState(hash, pageId);
@@ -1937,7 +1941,10 @@ uint32_t dashboardStaticHash(uint8_t pageId) {
             hashValue(hash, dashboardConfig.use24Hour);
             hashValue(hash, dashboardConfig.showSeconds);
             // A different face or a new colour is a whole new layout, so force a full redraw.
-            hashValue(hash, dashboardConfig.clockFace);
+            hashValue(hash, dashboardClockFace());
+            if (showsMovingClock()) {
+                break;  // these faces notice every change themselves
+            }
             hashCString(hash, dashboardConfig.clockHourColor);
             hashCString(hash, dashboardConfig.clockMinuteColor);
             hashCString(hash, dashboardConfig.clockSecondColor);
@@ -2208,7 +2215,10 @@ void updateRadialDynamicArea() {
 }
 
 void updateClockDynamicArea() {
-    switch (dashboardConfig.clockFace) {
+    if (showsMovingClock()) {
+        return;
+    }
+    switch (dashboardClockFace()) {
         case DASHBOARD_CLOCK_FACE_BOLD:
             updateBoldDynamicArea();
             break;
@@ -2839,9 +2849,47 @@ void renderRadialFace() {
     drawDegreeRing(181, 181, 2, theme.warning, theme.background);
 }
 
+WatchInfo watchInfo() {
+    WatchInfo info = {};
+    info.timeKnown = hasTimeSync();
+    info.use24Hour = dashboardConfig.use24Hour;
+    if (info.timeKnown) {
+        time_t now = time(nullptr);
+        tm local;
+        localtime_r(&now, &local);
+        info.hour = local.tm_hour;
+        info.minute = local.tm_min;
+        info.second = local.tm_sec;
+        info.day = local.tm_mday;
+        info.month = local.tm_mon;
+        info.weekday = local.tm_wday;
+        info.yearDay = local.tm_yday;
+        const int year = local.tm_year + 1900;
+        info.leapYear = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    }
+    info.sunrise = info.sunset = -1;
+    info.hasWeather = hasWeatherContent();
+    if (info.hasWeather) {
+        const WeatherData *weather = effectiveWeatherData();
+        info.temperature = weather->temperature;
+        info.condition = weather->condition;
+        info.sunrise = weather->sunriseMinutes;
+        info.sunset = weather->sunsetMinutes;
+    }
+    info.workStart = dashboardConfig.breakStartMinutes;
+    info.workEnd = dashboardConfig.breakEndMinutes;
+    info.nextBreak = dashboardNextBreakSeconds();
+    info.nextBreakIsWalk = dashboardBreakIsWalk();
+    return info;
+}
+
 void renderClockPage() {
+    if (showsMovingClock()) {
+        watchOpen(dashboardClockFace() - DASHBOARD_CLOCK_FACE_MOVING);
+        return;
+    }
     clockMetaCache.valid = false;
-    switch (dashboardConfig.clockFace) {
+    switch (dashboardClockFace()) {
         case DASHBOARD_CLOCK_FACE_BOLD:
             renderBoldFace();
             break;
@@ -4019,6 +4067,12 @@ BuddyContext buddyContext() {
     return context;
 }
 
+// Gives back the memory of whatever was moving on the screen.
+void closeMovingScreens() {
+    buddyClose();
+    watchClose();
+}
+
 void renderFacePage() {
     buddyOpen(buddyContext());
 }
@@ -4063,7 +4117,7 @@ bool takeoverVisible() {
 }
 
 void renderFocusDoneScreen() {
-    buddyClose();
+    closeMovingScreens();
     tft.fillScreen(TFT_BLACK);
     drawFace(face::MOOD_HAPPY, kFaceEyeY - 10);
     drawBigText(dashboardData.focus.breakMode ? "Break over. Back to it." : "Done! Well focused.",
@@ -4089,7 +4143,7 @@ void updateBreakDynamicArea(int32_t secondsLeft) {
 }
 
 void renderBreakScreen(int32_t secondsLeft) {
-    buddyClose();
+    closeMovingScreens();
     const bool goodbye = secondsLeft <= kBreakGoodbyeSeconds;
     const bool walk = dashboardBreakIsWalk();
     const uint32_t number = dashboardBreakNumber();
@@ -4111,9 +4165,7 @@ void renderBreakScreen(int32_t secondsLeft) {
 }
 
 void renderDashboardPage() {
-    if (displayState.currentPage != DASHBOARD_PAGE_FACE) {
-        buddyClose();
-    }
+    closeMovingScreens();
     if (!dashboardPageAvailable(displayState.currentPage)) {
         displayState.currentPage = firstAvailableDashboardPage();
     }
@@ -4328,19 +4380,19 @@ void displayFaceTick() {
 
     const bool onBreak = renderCache.mode == DISPLAY_MODE_BREAK ||
                          renderCache.mode == DISPLAY_MODE_FOCUS_DONE;
-    const bool onBuddyPage = renderCache.valid && renderCache.mode == DISPLAY_MODE_DASHBOARD &&
-                             renderCache.page == DASHBOARD_PAGE_FACE &&
-                             !displayState.showImage && !displayState.apMode;
-    if (onBuddyPage) {
-        static unsigned long lastRetryMs = 0;
-        if (!buddyIsOpen() && millis() - lastRetryMs > 5000) {
-            lastRetryMs = millis();
-            buddyOpen(buddyContext());  // there was too little memory before
+    const bool onPage = renderCache.valid && renderCache.mode == DISPLAY_MODE_DASHBOARD &&
+                        !displayState.showImage && !displayState.apMode;
+    const bool onBuddyPage = onPage && renderCache.page == DASHBOARD_PAGE_FACE;
+    const bool onMovingClock = onPage && renderCache.page == DASHBOARD_PAGE_CLOCK && showsMovingClock();
+    if (onBuddyPage || onMovingClock) {
+        if (onBuddyPage) {
+            buddyTick(buddyContext());
+        } else {
+            watchTick(watchInfo());
         }
-        buddyTick(buddyContext());
         return;
     }
-    buddyClose();
+    closeMovingScreens();
 
     if (!renderCache.valid || !onBreak || displayState.showImage ||
         displayState.apMode || millis() - faceState.lastTickMs < 60) {

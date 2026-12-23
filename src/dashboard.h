@@ -3,6 +3,8 @@
 
 #include <Arduino.h>
 
+#include "watch.h"
+
 #define DASHBOARD_MARKET_COUNT 3
 #define DASHBOARD_WORLD_CLOCK_COUNT 2
 #define DASHBOARD_CONFIG_PATH "/dashboard-config.json"
@@ -32,7 +34,8 @@ enum DashboardClockFaceId : uint8_t {
     DASHBOARD_CLOCK_FACE_BOLD,       // full-bleed, biggest glanceable type
     DASHBOARD_CLOCK_FACE_MATRIX,     // instrument panel: two zones of bordered tiles
     DASHBOARD_CLOCK_FACE_RADIAL,     // perimeter arc gauges around centred digits
-    DASHBOARD_CLOCK_FACE_COUNT
+    DASHBOARD_CLOCK_FACE_MOVING,     // the first of the WATCH_COUNT moving faces in watch.h
+    DASHBOARD_CLOCK_FACE_COUNT = DASHBOARD_CLOCK_FACE_MOVING + WATCH_COUNT
 };
 
 // Which Spotify player layout to draw. Designs in design/spotify-face-*.html.
@@ -138,6 +141,7 @@ struct DashboardConfig {
     uint8_t spotifyFace;       // DashboardSpotifyFaceId - which player layout to draw
     uint16_t photoIntervalSec; // seconds each photo is held in the slideshow
     bool photoShuffle;         // pick the next photo at random instead of in order
+    bool newFaceDaily;            // show a different clock face every day
     bool stayOnBuddy;             // keep the Buddy page up instead of rotating
     bool breakEnabled;            // repeating water and break reminder
     uint16_t breakEveryMinutes;   // time between two breaks
@@ -204,6 +208,7 @@ bool dashboardSaveBreakLines(bool walk, const String &text);
 String dashboardBreakLine(bool walk, uint32_t number);  // "" when there are none
 // True for a short while after a focus timer has run out.
 bool dashboardFocusDone();
+uint8_t dashboardClockFace();  // the clock face to show today
 bool dashboardNightModeActive();
 int dashboardEffectiveBrightness(int dayBrightness);
 

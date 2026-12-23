@@ -1,324 +1,11 @@
 #include "buddy.h"
 
-#include <TFT_eSPI.h>
-
-#include "config.h"
 #include "display.h"
+#include "pen.h"
 
 namespace {
 
-// Everything is drawn from these 16 colours. That lets a strip of the screen fit in very
-// little memory: four bits for each pixel.
-enum Color : uint8_t {
-    BLACK, WHITE, TEAL, YELLOW, PINK, ORANGE, RED, BLUE,
-    PURPLE, GREEN, SKY, INK, GRAY, NAVY, ROSE, BROWN
-};
-
-constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
-    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-}
-
-const uint16_t kPalette[16] = {
-    rgb(0, 0, 0),       rgb(255, 255, 255), rgb(64, 232, 214), rgb(255, 205, 60),
-    rgb(255, 90, 170),  rgb(255, 140, 50),  rgb(255, 70, 60),  rgb(70, 140, 255),
-    rgb(170, 110, 255), rgb(130, 235, 80),  rgb(150, 215, 255), rgb(16, 20, 40),
-    rgb(120, 130, 150), rgb(16, 48, 112),   rgb(255, 110, 130), rgb(170, 100, 50),
-};
-
-constexpr int kBandHeight = 24;
-constexpr int kBandCount = DISPLAY_HEIGHT / kBandHeight;
-constexpr int kLeft = 70;    // eye centres
-constexpr int kRight = 170;
-constexpr int kEyeY = 88;
-constexpr int kMouthY = 172;
-
-// sin() in 1/256 steps, from whole degrees, without slow floating point.
-int sin256(int degrees) {
-    static const uint16_t kQuarter[19] = {0, 22, 44, 66, 88, 108, 128, 147, 165, 181,
-                                          196, 210, 222, 232, 241, 247, 252, 255, 256};
-    degrees %= 360;
-    if (degrees < 0) {
-        degrees += 360;
-    }
-    const bool negative = degrees >= 180;
-    int angle = degrees % 180;
-    if (angle > 90) {
-        angle = 180 - angle;
-    }
-    const int step = angle / 5;
-    const int rest = angle % 5;
-    int value = kQuarter[step];
-    if (rest > 0) {
-        value += (kQuarter[step + 1] - value) * rest / 5;
-    }
-    return negative ? -value : value;
-}
-
-int cos256(int degrees) {
-    return sin256(degrees + 90);
-}
-
-// Swings between -amount and +amount once per period.
-int swing(uint32_t t, uint32_t period, int amount) {
-    return sin256(static_cast<int>((t % period) * 360UL / period)) * amount / 256;
-}
-
-// Draws one horizontal strip of a scene. The same scene code runs for every strip and only
-// the shapes that touch the strip count. It first runs without drawing, just to see whether
-// anything in the strip has changed; unchanged strips are not sent to the screen again.
-class Pen {
-public:
-    Pen(TFT_eSprite &target, int bandTop) : sprite(target), top(bandTop) {}
-
-    void begin(bool drawNow) {
-        drawing = drawNow;
-        hash = 2166136261UL;
-    }
-    uint32_t signature() const { return hash; }
-
-    void box(int x, int y, int w, int h, Color c) {
-        if (touch(1, y, y + h, x, y, w, h, c)) {
-            sprite.fillRect(x, y - top, w, h, c);
-        }
-    }
-    void round(int x, int y, int w, int h, int r, Color c) {
-        if (w <= 0 || h <= 0) {
-            return;
-        }
-        r = min(r, min(w, h) / 2);
-        if (touch(2, y, y + h, x, y, w, h * 64 + r, c)) {
-            sprite.fillRoundRect(x, y - top, w, h, r, c);
-        }
-    }
-    void dot(int x, int y, int r, Color c) {
-        if (touch(3, y - r, y + r + 1, x, y, r, 0, c)) {
-            sprite.fillCircle(x, y - top, r, c);
-        }
-    }
-    void oval(int x, int y, int rx, int ry, Color c) {
-        if (touch(4, y - ry, y + ry + 1, x, y, rx, ry, c)) {
-            sprite.fillEllipse(x, y - top, rx, ry, c);
-        }
-    }
-    void triangle(int x0, int y0, int x1, int y1, int x2, int y2, Color c) {
-        if (touch(5, min(y0, min(y1, y2)), max(y0, max(y1, y2)) + 1,
-                  x0 * 512 + y0, x1 * 512 + y1, x2, y2, c)) {
-            sprite.fillTriangle(x0, y0 - top, x1, y1 - top, x2, y2 - top, c);
-        }
-    }
-    // A thick line with round ends.
-    void line(int x0, int y0, int x1, int y1, int w, Color c) {
-        const int r = max(1, w / 2);
-        if (!touch(6, min(y0, y1) - r, max(y0, y1) + r + 1, x0 * 512 + y0, x1 * 512 + y1, w, 0, c)) {
-            return;
-        }
-        const int length = max(abs(x1 - x0), abs(y1 - y0));
-        const int steps = max(1, length / max(1, r / 2));
-        for (int i = 0; i <= steps; ++i) {
-            stamp(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, r, c);
-        }
-    }
-    // Part of a circle, angles in degrees clockwise from the right.
-    void arc(int x, int y, int radius, int from, int to, int w, Color c) {
-        const int r = max(1, w / 2);
-        if (!touch(7, y - radius - r, y + radius + r + 1, x * 512 + y, radius, from * 512 + to, w, c)) {
-            return;
-        }
-        const int step = max(3, 28 * r / max(1, radius));
-        for (int angle = from;; angle += step) {
-            angle = min(angle, to);
-            stamp(x + radius * cos256(angle) / 256, y + radius * sin256(angle) / 256, r, c);
-            if (angle >= to) {
-                break;
-            }
-        }
-    }
-    // font: 0 small, 1 medium, 2 large
-    void text(int x, int y, const char *value, uint8_t font, Color c) {
-        static const GFXfont *const kFonts[] = {&FreeSansBold9pt7b, &FreeSansBold12pt7b, &FreeSansBold18pt7b};
-        const int half = 13 + font * 6;
-        int sum = 0;
-        for (const char *letter = value; *letter; ++letter) {
-            sum = sum * 31 + *letter;
-        }
-        if (touch(8, y - half, y + half, x, y, sum, font, c)) {
-            sprite.setFreeFont(kFonts[font]);
-            sprite.setTextDatum(MC_DATUM);
-            sprite.setTextColor(c);
-            sprite.drawString(value, x, y - top);
-        }
-    }
-
-private:
-    void stamp(int x, int y, int r, Color c) {
-        if (y + r >= top && y - r < top + kBandHeight) {
-            sprite.fillCircle(x, y - top, r, c);
-        }
-    }
-    void mix(int value) {
-        hash = (hash ^ static_cast<uint32_t>(value)) * 16777619UL;
-    }
-    // True when the shape is in this strip and has to be drawn now.
-    bool touch(int kind, int y0, int y1, int a, int b, int c, int d, int color) {
-        if (y1 <= top || y0 >= top + kBandHeight) {
-            return false;
-        }
-        if (drawing) {
-            return true;
-        }
-        mix(kind); mix(a); mix(b); mix(c); mix(d); mix(color);
-        return false;
-    }
-
-    TFT_eSprite &sprite;
-    int top;
-    bool drawing = false;
-    uint32_t hash = 0;
-};
-
-// --- parts of a face ---------------------------------------------------------------
-
-bool blinking(uint32_t t) {
-    return (t + 1500) % 3400 < 170;
-}
-
-// Slow, slightly irregular looking around.
-int lookX(uint32_t t) {
-    static const int8_t kSteps[] = {0, 0, 7, 7, 0, -7, -7, 0, 4, -4};
-    return kSteps[(t / 900) % sizeof(kSteps)];
-}
-
-void eye(Pen &p, int x, int y, Color c, int w = 28, int h = 38, bool shine = true) {
-    p.round(x - w, y - h, w * 2, h * 2, 20, c);
-    if (shine && h > 14) {
-        p.dot(x - 9, y - h * 36 / 100, 8, WHITE);
-    }
-}
-
-void eyes(Pen &p, uint32_t t, Color c, int w = 28, int h = 38, int dx = 0, int dy = 0, bool shine = true) {
-    const int open = blinking(t) ? 4 : h;
-    eye(p, kLeft + dx, kEyeY + dy, c, w, open, shine);
-    eye(p, kRight + dx, kEyeY + dy, c, w, open, shine);
-}
-
-void ball(Pen &p, int x, int y, int dx, int dy, int r, Color white = WHITE, int w = 34, int h = 40) {
-    p.round(x - w, y - h, w * 2, h * 2, 26, white);
-    p.oval(x + dx, y + dy, r, r * 5 / 4, INK);
-    p.dot(x + dx - r / 3, y + dy - r / 2, max(2, r / 3), WHITE);
-}
-
-void arches(Pen &p, Color c, int y = kEyeY, int r = 26, int w = 13, int gap = 50) {
-    p.arc(120 - gap, y + 8, r, 180, 360, w, c);
-    p.arc(120 + gap, y + 8, r, 180, 360, w, c);
-}
-
-void shutEyes(Pen &p, Color c, int y = kEyeY, int r = 26, int w = 13, int gap = 50) {
-    p.arc(120 - gap, y - 14, r, 20, 160, w, c);
-    p.arc(120 + gap, y - 14, r, 20, 160, w, c);
-}
-
-// Black cuts across the tops of both eyes: this is what makes a face sad or angry.
-void lids(Pen &p, int innerY, int outerY) {
-    for (int side = -1; side <= 1; side += 2) {
-        const int x = 120 + side * 50;
-        const int in = x - side * 36;
-        const int out = x + side * 36;
-        const int top = min(innerY, outerY) - 70;
-        p.triangle(in, top, out, top, in, innerY, BLACK);
-        p.triangle(out, top, out, outerY, in, innerY, BLACK);
-    }
-}
-
-void smile(Pen &p, Color c, int r = 24, int w = 9, int y = kMouthY, int x = 120) {
-    p.arc(x, y - r / 2, r, 25, 155, w, c);
-}
-void frown(Pen &p, Color c, int r = 22, int w = 9, int y = kMouthY, int x = 120) {
-    p.arc(x, y + r / 2, r, 205, 335, w, c);
-}
-void flat(Pen &p, Color c, int w = 22, int y = kMouthY, int x = 120) {
-    p.round(x - w, y - 4, w * 2, 8, 4, c);
-}
-void laugh(Pen &p, Color c, int r = 32, int y = kMouthY - 14, int x = 120) {
-    p.dot(x, y, r, c);
-    p.oval(x, y + r * 6 / 10, r / 2, r / 4, ROSE);
-    p.box(x - r - 1, y - r - 1, r * 2 + 3, r + 1, BLACK);
-}
-void oh(Pen &p, Color c, int rx = 13, int ry = 17, int y = kMouthY, int x = 120) {
-    p.oval(x, y, rx, ry, c);
-    if (rx > 10) {
-        p.oval(x, y, rx - 6, ry - 6, BLACK);
-    }
-}
-void wavy(Pen &p, Color c, int shift = 0, int half = 38, int y = kMouthY) {
-    const int parts = half / 6;
-    for (int i = 0; i < parts; ++i) {
-        const int a = ((i + shift) % 2) ? -5 : 5;
-        p.line(120 - half + i * 12, y + a, 120 - half + (i + 1) * 12, y - a, 7, c);
-    }
-}
-void blush(Pen &p, int y = 142) {
-    p.oval(26, y, 16, 8, ROSE);
-    p.oval(214, y, 16, 8, ROSE);
-}
-
-void heart(Pen &p, int x, int y, int r, Color c = RED) {
-    const int half = r * 54 / 100;
-    p.dot(x - r / 2, y - r * 3 / 10, half, c);
-    p.dot(x + r / 2, y - r * 3 / 10, half, c);
-    p.triangle(x - r * 95 / 100, y - r / 12, x + r * 95 / 100, y - r / 12, x, y + r, c);
-}
-void star(Pen &p, int x, int y, int r, Color c, int turn = 0) {
-    for (int i = 0; i < 5; ++i) {
-        const int a = turn - 90 + i * 72;
-        p.triangle(x + r * cos256(a) / 256, y + r * sin256(a) / 256,
-                   x + r * 45 / 100 * cos256(a + 90) / 256, y + r * 45 / 100 * sin256(a + 90) / 256,
-                   x + r * 45 / 100 * cos256(a - 90) / 256, y + r * 45 / 100 * sin256(a - 90) / 256, c);
-    }
-    p.dot(x, y, r * 42 / 100, c);
-}
-void drop(Pen &p, int x, int y, int r, Color c = SKY) {
-    p.triangle(x, y - r * 2, x - r + 1, y - r / 3, x + r - 1, y - r / 3, c);
-    p.dot(x, y, r, c);
-}
-void note(Pen &p, int x, int y, Color c) {
-    p.dot(x - 2, y, 6, c);
-    p.box(x + 2, y - 24, 4, 24, c);
-    p.line(x + 4, y - 23, x + 13, y - 17, 4, c);
-}
-void rays(Pen &p, int x, int y, int from, int to, int count, int first, int gap, Color c, int w = 4) {
-    for (int i = 0; i < count; ++i) {
-        const int a = first + i * gap;
-        p.line(x + from * cos256(a) / 256, y + from * sin256(a) / 256,
-               x + to * cos256(a) / 256, y + to * sin256(a) / 256, w, c);
-    }
-}
-void cloud(Pen &p, int x, int y, Color c = GRAY) {
-    p.dot(x, y, 13, c);
-    p.dot(x + 17, y - 7, 17, c);
-    p.dot(x + 37, y, 13, c);
-    p.box(x, y, 38, 14, c);
-}
-void flake(Pen &p, int x, int y) {
-    for (int a = 0; a < 180; a += 60) {
-        const int dx = 10 * cos256(a) / 256;
-        const int dy = 10 * sin256(a) / 256;
-        p.line(x - dx, y - dy, x + dx, y + dy, 3, WHITE);
-    }
-}
-void snore(Pen &p, uint32_t t) {
-    const int step = t / 500 % 4;
-    if (step > 0) p.text(184, 58, "z", 0, WHITE);
-    if (step > 1) p.text(200, 42, "z", 1, WHITE);
-    if (step > 2) p.text(220, 20, "Z", 2, WHITE);
-}
-void confetti(Pen &p, uint32_t t) {
-    static const Color kColors[] = {PINK, YELLOW, TEAL, PURPLE, ORANGE, GREEN};
-    for (int i = 0; i < 18; ++i) {
-        const int x = i % 2 ? 4 + (i * 13) % 30 : 206 + (i * 11) % 30;
-        const int y = (i * 53 + t / 66 * (2 + i % 3)) % 250 - 8;
-        p.box(x, y, 6, 6, kColors[i % 6]);
-    }
-}
+using namespace pen;
 
 // --- words --------------------------------------------------------------------------
 
@@ -334,7 +21,7 @@ int talkMood = 0;
 
 // Breaks a sentence into rows that fit the speech bubble.
 uint8_t wrapInto(char rows[][kLineLength + 1], const String &text) {
-    tft.setFreeFont(&FreeSansBold9pt7b);
+    tft.setFreeFont(kFonts[SMALL]);
     uint8_t count = 0;
     String row;
     int start = 0;
@@ -1344,8 +1031,7 @@ int chooseWeight(uint8_t scene, const BuddyContext &now) {
 constexpr uint32_t kFrameMs = 66;
 constexpr uint8_t kRecentCount = 10;
 
-TFT_eSprite *strip = nullptr;
-uint32_t bandHash[kBandCount];
+bool isOpen = false;
 uint8_t recent[kRecentCount];
 uint8_t recentIndex = 0;
 uint8_t currentScene = SCENE_HELLO;
@@ -1433,57 +1119,33 @@ void startScene(uint8_t scene, const BuddyContext &now) {
     }
 }
 
-void drawFrame() {
-    const uint32_t t = (millis() - sceneStartMs) / kFrameMs * kFrameMs;
-    for (int band = 0; band < kBandCount; ++band) {
-        Pen pen(*strip, band * kBandHeight);
-        pen.begin(false);
-        drawScene(pen, currentScene, t);
-        if (pen.signature() == bandHash[band]) {
-            continue;
-        }
-        bandHash[band] = pen.signature();
-        strip->fillSprite(BLACK);
-        pen.begin(true);
-        drawScene(pen, currentScene, t);
-        strip->pushSprite(0, band * kBandHeight);
-        yield();
-    }
+void drawCurrentScene(Pen &p, uint32_t t) {
+    drawScene(p, currentScene, t);
 }
 
 }  // namespace
 
 bool buddyIsOpen() {
-    return strip != nullptr;
+    return isOpen;
 }
 
 void buddyOpen(const BuddyContext &context) {
-    tft.fillScreen(TFT_BLACK);
-    memset(bandHash, 0, sizeof(bandHash));
-    if (strip == nullptr) {
-        strip = new TFT_eSprite(&tft);
-        strip->setColorDepth(4);
-        if (strip->createSprite(DISPLAY_WIDTH, kBandHeight) == nullptr) {
-            buddyClose();
-            return;  // too little memory right now; the page is redrawn next time round
-        }
-        strip->createPalette(kPalette, 16);
-    }
+    openStrip();
+    isOpen = true;
     startScene(chooseScene(context), context);
     lastFrameMs = 0;
 }
 
 void buddyClose() {
-    if (strip != nullptr) {
-        strip->deleteSprite();
-        delete strip;
-        strip = nullptr;
+    if (isOpen) {
+        closeStrip();
+        isOpen = false;
     }
 }
 
 void buddyTick(const BuddyContext &context) {
     const unsigned long now = millis();
-    if (strip == nullptr || now - lastFrameMs < kFrameMs) {
+    if (!isOpen || now - lastFrameMs < kFrameMs) {
         return;
     }
     lastFrameMs = now;
@@ -1493,7 +1155,7 @@ void buddyTick(const BuddyContext &context) {
     } else if (now - sceneStartMs >= sceneLengthMs) {
         startScene(chooseScene(context), context);
     }
-    drawFrame();
+    drawStrips(drawCurrentScene, (now - sceneStartMs) / kFrameMs * kFrameMs);
 }
 
 void buddyShowNext() {

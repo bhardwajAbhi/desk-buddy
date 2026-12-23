@@ -347,6 +347,7 @@ bool configEquals(const DashboardConfig &left, const DashboardConfig &right) {
         left.spotifyFace != right.spotifyFace ||
         left.photoIntervalSec != right.photoIntervalSec ||
         left.photoShuffle != right.photoShuffle ||
+        left.newFaceDaily != right.newFaceDaily ||
         left.stayOnBuddy != right.stayOnBuddy ||
         left.breakEnabled != right.breakEnabled ||
         left.breakEveryMinutes != right.breakEveryMinutes ||
@@ -419,6 +420,7 @@ void fillConfigJson(JsonObject root) {
     root["spotifyFace"] = dashboardConfig.spotifyFace;
     root["photoIntervalSec"] = dashboardConfig.photoIntervalSec;
     root["photoShuffle"] = dashboardConfig.photoShuffle;
+    root["newFaceDaily"] = dashboardConfig.newFaceDaily;
     root["stayOnBuddy"] = dashboardConfig.stayOnBuddy;
 
     JsonObject customTheme = root["customTheme"].to<JsonObject>();
@@ -564,6 +566,10 @@ void applyPagesObject(JsonObjectConst pages) {
 }
 
 bool writeJsonToFile(const char *path, JsonDocument &doc) {
+    if (doc.overflowed()) {
+        return false;  // memory ran out: keep the old file rather than save half of the settings
+    }
+
     char tempPath[64];
     if (!buildTempPath(path, tempPath, sizeof(tempPath))) {
         return false;
@@ -671,6 +677,9 @@ void applyConfigObject(JsonObjectConst root) {
     }
     if (!root["photoShuffle"].isNull()) {
         dashboardConfig.photoShuffle = root["photoShuffle"].as<bool>();
+    }
+    if (!root["newFaceDaily"].isNull()) {
+        dashboardConfig.newFaceDaily = root["newFaceDaily"].as<bool>();
     }
     if (!root["stayOnBuddy"].isNull()) {
         dashboardConfig.stayOnBuddy = root["stayOnBuddy"].as<bool>();
@@ -1490,6 +1499,17 @@ void dashboardStopBreak() {
     if (left > 0) {
         skippedUntilEpoch = dashboardCurrentEpoch() + left;
     }
+}
+
+uint8_t dashboardClockFace() {
+    if (!dashboardConfig.newFaceDaily || dashboardCurrentEpoch() == 0) {
+        return dashboardConfig.clockFace;
+    }
+    time_t now = time(nullptr);
+    tm local;
+    localtime_r(&now, &local);
+    // Steps of 7 mix the order, and every face still gets its turn.
+    return (local.tm_yday * 7 + local.tm_year) % DASHBOARD_CLOCK_FACE_COUNT;
 }
 
 bool dashboardNightModeActive() {

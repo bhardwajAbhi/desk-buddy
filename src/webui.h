@@ -1135,7 +1135,24 @@ input[type="submit"]:disabled,
                                 <option value="1">Bold - biggest digits, two chips</option>
                                 <option value="2">Matrix - instrument tiles</option>
                                 <option value="3">Radial - arc gauges around the time</option>
+                                <option value="4">Classic hands</option>
+                                <option value="5">Buddy says the time</option>
+                                <option value="6">Time in its eyes</option>
+                                <option value="7">Flip clock</option>
+                                <option value="8">In words</option>
+                                <option value="9">Word grid</option>
+                                <option value="10">Sky</option>
+                                <option value="11">Giant</option>
+                                <option value="12">Rings</option>
+                                <option value="13">Planets</option>
+                                <option value="14">Old digital watch</option>
+                                <option value="15">Neon</option>
+                                <option value="16">Hindi numbers</option>
+                                <option value="17">Scoreboard</option>
+                                <option value="18">Day bar</option>
+                                <option value="19">Lighthouse</option>
                             </select>
+                            <button type="button" class="ghost" style="margin-top: 10px;" onclick="nextClockFace()">Show next face</button>
                         </div>
                     </div>
 
@@ -1144,6 +1161,7 @@ input[type="submit"]:disabled,
                         <label class="toggle"><span>Seconds</span><input data-live type="checkbox" id="showSeconds"></label>
                         <label class="toggle"><span>Header IP</span><input data-live type="checkbox" id="showIp"></label>
                         <label class="toggle"><span>Auto rotate</span><input data-live type="checkbox" id="rotationEnabled"></label>
+                        <label class="toggle"><span>New clock face every day</span><input data-live type="checkbox" id="newFaceDaily"></label>
                         <label class="toggle"><span>Shuffle photos</span><input data-live type="checkbox" id="photoShuffle"></label>
                     </div>
 
@@ -2255,7 +2273,22 @@ function handleUnauthorized(message = "Sign in to continue.") {
 }
 
 async function request(url, options = {}) {
-    const response = await fetch(url, options);
+    let response = null;
+    // Reading is safe to repeat, and the clock is sometimes busy for a moment.
+    for (let attempt = 0; ; ++attempt) {
+        const last = attempt === 2 || (options.method || "GET") !== "GET";
+        try {
+            response = await fetch(url, options);
+            if (response.status < 500 || last) {
+                break;
+            }
+        } catch (error) {
+            if (last) {
+                throw error;
+            }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+    }
     if (response.status === 401 && url !== "/auth/login" && url !== "/auth/status") {
         handleUnauthorized("Session expired. Sign in again.");
     }
@@ -2752,6 +2785,7 @@ function applyDashboardState(dashboardState) {
     document.getElementById("spotifyFace").value = String(config.spotifyFace ?? 0);
     setValue("photoInterval", config.photoIntervalSec ?? 15);
     setChecked("photoShuffle", config.photoShuffle);
+    setChecked("newFaceDaily", config.newFaceDaily);
     setChecked("stayOnBuddy", config.stayOnBuddy);
     applyEnabledPages(config.pages || {});
 
@@ -3047,6 +3081,7 @@ function buildConfigPayload() {
         spotifyFace: readInt("spotifyFace", 0),
         photoIntervalSec: readInt("photoInterval", 15),
         photoShuffle: document.getElementById("photoShuffle").checked,
+        newFaceDaily: document.getElementById("newFaceDaily").checked,
         stayOnBuddy: document.getElementById("stayOnBuddy").checked,
         clockColors: {
             hour: readClockColor("clockHour", "#8AB4F8"),
@@ -3665,6 +3700,19 @@ function displayImage() {
             console.error(error);
             setSyncState("Image failed", "error");
         });
+}
+
+// Shows the next clock face right away. It is kept only after Save changes.
+function nextClockFace() {
+    if (document.getElementById("stayOnBuddy").checked) {
+        setSyncState("Buddy is set to stay", "error");
+        return;
+    }
+    const list = document.getElementById("clockFace");
+    list.selectedIndex = (list.selectedIndex + 1) % list.options.length;
+    document.getElementById("newFaceDaily").checked = false;
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+    showPage(0);
 }
 
 function nextBuddy() {
